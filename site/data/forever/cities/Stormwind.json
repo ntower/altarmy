@@ -1867,7 +1867,7 @@
   "vendor:12805": 72
  },
  "generated": {
-  "source": "vmangos db-sqlite-917b123",
+  "source": "vmangos db-sqlite-77e24dd",
   "tele": "Stormwind",
   "radius": 650,
   "counts": {

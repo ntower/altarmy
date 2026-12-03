@@ -2119,7 +2119,7 @@
   "vendor:15011": 47
  },
  "generated": {
-  "source": "vmangos db-sqlite-917b123",
+  "source": "vmangos db-sqlite-77e24dd",
   "tele": "Ironforge",
   "radius": 350,
   "counts": {
