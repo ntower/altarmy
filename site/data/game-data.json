@@ -5,7 +5,7 @@
     "release": "db-sqlite-52896ed"
   },
   "tbc": {
-    "build": "2.5.6.70577",
+    "build": "2.5.6.71321",
     "emulator": "cmangos",
     "release": "2026-12-04"
   }
