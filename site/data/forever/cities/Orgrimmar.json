@@ -3310,7 +3310,7 @@
   "vendor:3323": 76
  },
  "generated": {
-  "source": "vmangos db-sqlite-52896ed",
+  "source": "vmangos db-sqlite-f57cf82",
   "tele": "Orgrimmar",
   "radius": 750,
   "counts": {
