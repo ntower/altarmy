@@ -39,11 +39,11 @@ describe("WritCosts", function()
         [112] = { out = 12, n = 1, prof = "Tailoring", name = "Robe", reagents = { { item = 3, count = 1 } } },
     }
     local WRITS = { LIST = {
-        { id = 264047, quest = 94247, tier = "Journeyman", rep = 75, items = { 1, 12 }, count = 1,
+        { id = 264047, quest = 94247, tier = "Journeyman", rep = 175, items = { 1, 12 }, count = 1,
             name = "Craftsman's Writ: Robe", short = "Robe" },
-        { id = 264144, quest = 94344, tier = "Artisan", rep = 200, items = { 7 }, count = 1,
+        { id = 264144, quest = 94344, tier = "Artisan", rep = 300, items = { 7 }, count = 1,
             name = "Craftsman's Writ: Suit", short = "Suit" },
-        { id = 264037, quest = 94237, tier = "Expert", rep = 125, items = { 8 }, count = 200,
+        { id = 264037, quest = 94237, tier = "Expert", rep = 225, items = { 8 }, count = 200,
             name = "Craftsman's Writ: Shot", short = "Shot" },
     } }
     local KNOWN = { [100] = "Tailor", [102] = "Leather", [112] = "Tailor" }
@@ -83,9 +83,9 @@ describe("WritCosts", function()
             assert.equals(1, robe.count)
             assert.equals(2, robe.held)
             assert.equals(500, robe.writPrice) -- the writ's own cheapest listing
-            assert.equals(3500, robe.goldBack) -- a Journeyman's pouch
-            assert.equals(-2980, robe.total) -- 20 crafted + 500 for the writ - 3500 back
-            assert.equals(-40, robe.perRep) -- -2980 / 75 rep, rounded
+            assert.equals(7000, robe.goldBack) -- a Journeyman's pouch
+            assert.equals(-6480, robe.total) -- 20 crafted + 500 for the writ - 7000 back
+            assert.equals(-37, robe.perRep) -- -6480 / 175 rep, rounded
             assert.equals("craft", robe.plan.option)
             assert.equals("craft", robe.steps[#robe.steps].kind)
 
@@ -95,8 +95,8 @@ describe("WritCosts", function()
             assert.equals("buy", suit.best)
             assert.is_false(suit.canCraft)
             assert.is_nil(suit.who)
-            assert.equals(-12700, suit.total) -- 2000 bought + 300 - an Artisan's 15000
-            assert.equals(-63, suit.perRep) -- -12700 / 200 rep, rounded half up
+            assert.equals(-42700, suit.total) -- 2000 bought + 300 - an Artisan's 45000
+            assert.equals(-142, suit.perRep) -- -42700 / 300 rep, rounded half up
 
             local shot = rows[264037]
             assert.is_nil(shot.buy)
@@ -115,8 +115,8 @@ describe("WritCosts", function()
             assert.equals(12, robe.item) -- 900 to buy, against the first Robe's 1000
             assert.equals(900, robe.buy)
             assert.equals("craft", robe.best) -- still the cheaper way, for the tooltip
-            assert.equals(-2100, robe.total) -- 900 bought + 500 for the writ - 3500 back
-            assert.equals(-28, robe.perRep) -- -2100 / 75 rep, rounded
+            assert.equals(-5600, robe.total) -- 900 bought + 500 for the writ - 7000 back
+            assert.equals(-32, robe.perRep) -- -5600 / 175 rep
             assert.is_nil(rows[264037].total) -- nothing listed to buy
         end)
 

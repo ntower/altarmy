@@ -335,9 +335,9 @@ describe("WaylaidCosts", function()
         end)
 
         it("names a writ level with its reputation", function()
-            local rep = { Journeyman = 75, Expert = 125, Artisan = 200 }
-            assert.equals("Journeyman (75 rep)", W.WritTierLabel("Journeyman", rep))
-            assert.equals("Artisan (200 rep)", W.WritTierLabel("Artisan", rep))
+            local rep = { Journeyman = 175, Expert = 225, Artisan = 300 }
+            assert.equals("Journeyman (175 rep)", W.WritTierLabel("Journeyman", rep))
+            assert.equals("Artisan (300 rep)", W.WritTierLabel("Artisan", rep))
         end)
 
         it("is the bare level when its worth is unknown", function()

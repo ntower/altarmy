@@ -23,7 +23,7 @@ describe("Writs", function()
             assert.is_true(writ.count >= 1, writ.name)
         end
         assert.same({ Journeyman = 45, Expert = 60, Artisan = 45 }, byTier)
-        assert.same({ Journeyman = 75, Expert = 125, Artisan = 200 }, W.REP)
+        assert.same({ Journeyman = 175, Expert = 225, Artisan = 300 }, W.REP)
     end)
 
     it("names an item some recipe makes for every writ, and every reagent", function()

@@ -127,9 +127,9 @@ class BuildTest(unittest.TestCase):
         rows, _, _ = self.build()
         self.assertEqual([
             {"id": 264037, "quest": 94237, "name": "Craftsman's Writ: Crafted Solid Shot",
-             "short": "Crafted Solid Shot", "tier": "Expert", "rep": 125, "items": [8069], "count": 200},
+             "short": "Crafted Solid Shot", "tier": "Expert", "rep": 225, "items": [8069], "count": 200},
             {"id": 264047, "quest": 94247, "name": "Craftsman's Writ: Lesser Wizard's Robe",
-             "short": "Lesser Wizard's Robe", "tier": "Journeyman", "rep": 75, "items": [4316], "count": 1},
+             "short": "Lesser Wizard's Robe", "tier": "Journeyman", "rep": 175, "items": [4316], "count": 1},
         ], rows)
 
     def test_trees_reach_only_what_the_writs_need(self):
@@ -178,11 +178,11 @@ class BuildTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            "    { id = 264047, quest = 94247, tier = \"Journeyman\", rep = 75, items = { 4316 }, count = 1,\n"
+            "    { id = 264047, quest = 94247, tier = \"Journeyman\", rep = 175, items = { 4316 }, count = 1,\n"
             "      name = \"Craftsman's Writ: Lesser Wizard's Robe\",\n      short = \"Lesser Wizard's Robe\" },",
             text,
         )
-        self.assertIn("W.REP = { Journeyman = 75, Expert = 125, Artisan = 200 }", text)
+        self.assertIn("W.REP = { Journeyman = 175, Expert = 225, Artisan = 300 }", text)
 
     def test_unknown_tier_fails(self):
         write(self.tmp.name, "ItemNameDescription", ["ID", "Description_lang"], [[14480, "Journeyman"]])

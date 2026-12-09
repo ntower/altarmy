@@ -10,9 +10,11 @@ local WC = AltArmy.WritCosts
 
 local TIER_ORDER = { Journeyman = 1, Expert = 2, Artisan = 3 }
 
---- What a writ's turn-in pays in coin, by tier: a coin pouch of semi-random contents, so its average (copper),
---- as measured in game. Not in the game data.
-WC.POUCH = { Journeyman = 3500, Expert = 7500, Artisan = 15000 }
+--- What a writ's turn-in pays in coin, by tier: a coin pouch of semi-random contents, so its average (copper).
+--- Not in the game data. Before the December 8, 2026 hotfixes the pouches paid up to 50s, 1g and 2g, and their
+--- measured averages were 35s, 75s and 1g 50s; the hotfixes raised them to up to 1g, 2g 50s and 6g, so these
+--- are the old averages scaled as the maximums were, an estimate until the new pouches are measured in game.
+WC.POUCH = { Journeyman = 7000, Expert = 18750, Artisan = 45000 }
 
 local function P()
     return AltArmy.CraftPlan

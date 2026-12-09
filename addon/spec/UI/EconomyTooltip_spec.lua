@@ -49,7 +49,7 @@ describe("EconomyTooltip", function()
 
     local CRATE = { id = 901, name = "Waylaid Crate: Apprentice Ore", short = "Apprentice Ore", tier = "Apprentice",
         kind = "Gathered", bundles = { { item = 2, count = 20, name = "Tin Ore" } } }
-    local WRIT = { id = 264047, quest = 94247, tier = "Journeyman", rep = 75, items = { 12 }, count = 1,
+    local WRIT = { id = 264047, quest = 94247, tier = "Journeyman", rep = 175, items = { 12 }, count = 1,
         name = "Craftsman's Writ: Robe", short = "Robe" }
     local scan
 
@@ -146,10 +146,10 @@ describe("EconomyTooltip", function()
                 right[l.left] = l.right
                 line[l.left] = l
             end
-            assert.equals("75 reputation and ~3500c", right["Turn-in reward"])
-            -- 900 bought + 500 for the writ - 3500 back: a gain, in green
-            assert.equals("gain ~2100c", right["Total cost"])
-            assert.equals("gain ~28c", right["Total cost per rep"])
+            assert.equals("175 reputation and ~7000c", right["Turn-in reward"])
+            -- 900 bought + 500 for the writ - 7000 back: a gain, in green
+            assert.equals("gain ~5600c", right["Total cost"])
+            assert.equals("gain ~32c", right["Total cost per rep"])
             assert.same({ 0.1, 1, 0.1 }, { line["Total cost"].rr, line["Total cost"].rg, line["Total cost"].rb })
             assert.is_true(at["Turn-in reward"] < at["Writ on the auction house"])
             assert.is_true(at["Writ on the auction house"] < at["Fill via AH"])
