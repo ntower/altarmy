@@ -1,1 +1,1 @@
-Recipe data for TBC Anniversary build 2.5.6.71321: 0 added, 0 removed, 0 changed.
+Craftsman's Writs: reputation and gold rewards updated for the December 8, 2026 hotfixes (Journeyman 175 rep, Expert 225, Artisan 300; coin pouches estimated from their new maximums of 1g, 2g 50s and 6g).
