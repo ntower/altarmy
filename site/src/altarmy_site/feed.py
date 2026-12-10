@@ -15,6 +15,9 @@ the auctions ended by hours up, for time to sell) and the house's state. No `pri
 `poll` is the hourly job (`altarmy-site feed`): every open fixed realm's mapped houses
 (`RealmSpec.blizzard_houses`) fetched with `blizzard.Client` and recorded, each in a transaction of its own,
 so one house that fails leaves the others recorded.
+
+A neutral house (`versions.NEUTRAL`, kept for history alone) is only archived (`archive_snapshot`): its
+snapshot row and auctions, which the prune writes to the archive and then drops. None of the tables above.
 """
 
 from __future__ import annotations
@@ -24,10 +27,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from sqlalchemy import Connection, select
+from sqlalchemy import Connection, func, select
 
 from . import archive, blizzard, book, db, prices, schema, snapshots
-from .versions import GameVersion
+from .versions import NEUTRAL, GameVersion
 
 CLOSE = 1.25  # `match`: an item's cheapest prices within this factor of each other agree
 FEED_ALERT = "feed-house-failed"  # the `Run.warn` tag of a house the hourly feed could not record
@@ -81,9 +84,10 @@ def poll(
             continue
         client = client_for(spec.api_region)
         for faction, house_id in spec.blizzard_houses:
+            archive_only = faction == NEUTRAL
             with database.begin() as conn:
                 ah = prices.auction_house(conn, version.key, spec.name, faction)
-                since = state_time(conn, ah)
+                since = newest_snapshot_time(conn, ah) if archive_only else state_time(conn, ah)
             polled = Polled(spec.name, faction, house_id, ah)
             try:
                 house = client.house(house_id, since)
@@ -97,9 +101,43 @@ def poll(
                 out.append(Polled(spec.name, faction, house_id, ah, error=str(e)))
                 continue
             with database.begin() as conn:
-                recorded = record_auction_snapshot(conn, ah, snap, version)
+                if archive_only:
+                    recorded = archive_snapshot(conn, ah, snap)
+                else:
+                    recorded = record_auction_snapshot(conn, ah, snap, version)
             out.append(Polled(spec.name, faction, house_id, ah, recorded))
     return out
+
+
+def newest_snapshot_time(conn: Connection, auction_house_id: int) -> int | None:
+    """When the house's newest snapshot was scanned (Unix seconds); None before the first."""
+    t = schema.price_snapshots
+    found = conn.execute(
+        select(func.max(t.c.scanned_at)).where(t.c.auction_house_id == auction_house_id)
+    ).scalar_one_or_none()
+    return None if found is None else int(db.utc(found).timestamp())
+
+
+def archive_snapshot(conn: Connection, auction_house_id: int, snap: snapshots.Snapshot) -> FeedRecorded:
+    """Keep one hourly snapshot of a house for the archive alone: its snapshot row and auctions, nothing
+    derived (no prices, hours, sales, ends or state). One no newer than the house's newest is stale."""
+    with_buyout = len({a.item_id for a in snap.auctions if a.unit_price is not None})
+    newest = newest_snapshot_time(conn, auction_house_id)
+    if newest is not None and snap.t <= newest:
+        return FeedRecorded(with_buyout, 0, stale=True)
+    snapshot_id = prices._insert_snapshot(
+        conn,
+        auction_house_id,
+        prices.BLIZZARD,
+        _when(snap.t),
+        with_buyout,
+        None,
+        None,
+        "accepted",
+        snap.build,
+    )
+    archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
+    return FeedRecorded(with_buyout, 0)
 
 
 def newest_scan(conn: Connection, auction_house_id: int) -> tuple[int, dict[int, book.Ladder]] | None:

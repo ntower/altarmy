@@ -102,6 +102,12 @@ def test_merge_covers_every_auction_house_of_the_version(conn: Connection) -> No
     assert seven_day(conn, tbc, 1) == (None, None, None)
 
 
+def test_merge_leaves_neutral_houses_out(conn: Connection) -> None:
+    neutral = prices.auction_house(conn, FOREVER, "A", "Neutral")
+    prices.record_daily(conn, neutral, {1: ItemPrice(100, {TODAY: DayStats(100, 100, 1)})})
+    assert neutral not in merge.merge(conn, FOREVER, today=TODAY)
+
+
 def test_quarantined_snapshots_do_not_count(conn: Connection) -> None:
     ah = prices.unnamed_auction_house(conn, FOREVER)
     prices.record_daily(conn, ah, {1: ItemPrice(100, {TODAY: DayStats(200, 100, 1)})})

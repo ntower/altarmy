@@ -705,3 +705,58 @@ def test_0035_folds_region_ruleset_houses_into_their_fixed_realms(database: db.D
             select(us.c.game_version, us.c.selected_realm).order_by(us.c.game_version)
         ).all()
         assert [tuple(r) for r in selected] == [("forever", "Americas Normal"), ("tbc", "US PvE")]
+
+
+def test_0036_drops_what_the_feed_derived_for_neutral_houses(database: db.Database) -> None:
+    """A neutral house loses its prices, hours and ends but keeps its snapshots and their auctions."""
+    ah, snap, pc = schema.auction_houses, schema.price_snapshots, schema.price_current
+    when = datetime(2026, 12, 9, tzinfo=UTC)
+    with database.engine.begin() as conn:
+        command.downgrade(db.alembic_config(conn), "0035")
+        houses = [
+            int(
+                conn.execute(
+                    ah.insert()
+                    .values(game_version="forever", realm="Americas Test", faction=faction)
+                    .returning(ah.c.id)
+                ).scalar_one()
+            )
+            for faction in ("Horde", "Neutral")
+        ]
+        horde, neutral = houses
+        for h in houses:
+            snapshot: int = conn.execute(
+                snap.insert()
+                .values(
+                    auction_house_id=h,
+                    source="blizzard_api",
+                    scanned_at=when,
+                    received_at=when,
+                    item_count=1,
+                    status="accepted",
+                )
+                .returning(snap.c.id)
+            ).scalar_one()
+            conn.execute(
+                schema.snapshot_bodies.insert().values(snapshot_id=snapshot, format="auctions", body=b"x")
+            )
+            conn.execute(
+                pc.insert().values(auction_house_id=h, item_id=1, price=5, seen_at=when, snapshot_id=snapshot)
+            )
+            conn.execute(
+                schema.auction_ends_daily.insert().values(
+                    auction_house_id=h,
+                    item_id=1,
+                    day=when.date(),
+                    stack=1,
+                    age_h=2,
+                    outcome="sold",
+                    auctions=1,
+                    units=1,
+                )
+            )
+        db.upgrade(conn)
+        for table in (pc, schema.auction_ends_daily):
+            assert list(conn.execute(select(table.c.auction_house_id)).scalars()) == [horde]
+        assert sorted(conn.execute(select(snap.c.auction_house_id)).scalars()) == sorted([horde, neutral])
+        assert conn.execute(select(func.count()).select_from(schema.snapshot_bodies)).scalar_one() == 2

@@ -488,16 +488,34 @@ def test_a_poll_records_each_mapped_house_and_asks_only_for_whats_new(database: 
         assert ah is not None and current(conn, ah)[BAR][0] == 200
 
 
-def test_a_neutral_house_is_recorded_for_history_but_never_offered(database: db.Database) -> None:
+def test_a_neutral_house_is_only_archived_and_never_offered(database: db.Database) -> None:
     with_neutral = replace(NORMAL, blizzard_houses=(("Alliance", 111), (versions.NEUTRAL, 117)))
     client = FakeClient(
-        {111: [served(T0, auction(1, ORE, unit=64))], 117: [served(T0 + HOUR, auction(2, ORE, unit=80))]}
+        {
+            111: [served(T0, auction(1, ORE, unit=64)), None],
+            117: [served(T0 + HOUR, auction(2, ORE, unit=80)), served(T0 + HOUR)],
+        }
     )
     alliance, neutral = poll(database, client, with_neutral)
     assert (neutral.faction, neutral.house_id) == (versions.NEUTRAL, 117)
     assert neutral.recorded is not None and neutral.recorded.items == 1
+    _, again = poll(database, client, with_neutral)
+    assert client.asked[-1] == (117, T0 + HOUR)  # since its newest snapshot
+    assert again.recorded is not None and again.recorded.stale  # served no newer: not kept twice
     with database.begin() as conn:
-        assert current(conn, neutral.auction_house_id)[ORE][0] == 80
+        ah = neutral.auction_house_id
+        # its snapshot and auctions are kept for the archive, nothing derived from them
+        snaps = schema.price_snapshots
+        kept: list[int] = list(
+            conn.execute(select(snaps.c.id).where(snaps.c.auction_house_id == ah)).scalars()
+        )
+        assert len(kept) == 1
+        bodies = schema.snapshot_bodies
+        assert conn.execute(select(bodies.c.format).where(bodies.c.snapshot_id == kept[0])).scalar_one() == (
+            "auctions"
+        )
+        for table in (schema.price_current, schema.price_hourly, schema.price_daily, schema.auction_state):
+            assert conn.execute(select(table).where(table.c.auction_house_id == ah)).first() is None
         assert versions.NEUTRAL not in {c.faction for c in prices.coverage(conn, FOREVER_KEY)}
         # its snapshot is the newest, but nobody is defaulted to it nor can select it
         assert prices.freshest_auction_house(conn, FOREVER_KEY) == ("Americas Normal", "Alliance")

@@ -42,7 +42,7 @@ from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import Connection, bindparam, func, select, update
 
-from . import db, prices, schema, snapshots
+from . import db, prices, schema, snapshots, versions
 
 SAMPLE_DAYS = 7  # the latest days with data that make an item's median
 LOOKBACK_DAYS = 30  # how far back those days may be
@@ -73,9 +73,10 @@ def median(values: Sequence[int]) -> int:
 
 
 def merge(conn: Connection, game_version: str | None = None, *, today: date | None = None) -> dict[int, bool]:
-    """Merge every auction house (of `game_version`, else of every version). Returns {id: changed}."""
+    """Merge every auction house (of `game_version`, else of every version) but the neutral ones, which the
+    feed only archives (`feed.archive_snapshot`). Returns {id: changed}."""
     t = schema.auction_houses
-    query = select(t.c.id).order_by(t.c.id)
+    query = select(t.c.id).where(t.c.faction != versions.NEUTRAL).order_by(t.c.id)
     if game_version is not None:
         query = query.where(t.c.game_version == game_version)
     day = today or db.utcnow().date()
