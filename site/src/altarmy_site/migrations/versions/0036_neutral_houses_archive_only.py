@@ -22,14 +22,14 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 HOUSES = "SELECT id FROM auction_houses WHERE faction = 'Neutral'"
-# Every table the feed and merge write per house (price_snapshots and snapshot_bodies stay)
+# Every table the feed and merge write per house (price_snapshots and snapshot_bodies stay), but
+# auction_ends_daily, which 0037 drops: deleting its neutral rows took minutes on prod
 DERIVED = (
     "price_current",
     "copy_counts",
     "price_daily",
     "price_hourly",
     "auction_state",
-    "auction_ends_daily",
     "price_sales_daily",
 )
 

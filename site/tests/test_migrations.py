@@ -1,6 +1,6 @@
 """The Alembic migrations build exactly `schema.metadata`, can be undone, and keep existing data."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 import sqlalchemy as sa
@@ -757,8 +757,7 @@ def test_0036_drops_what_the_feed_derived_for_neutral_houses(database: db.Databa
                 )
             )
         command.upgrade(db.alembic_config(conn), "0036")
-        for table in (pc, ENDS_DAILY):
-            assert list(conn.execute(select(table.c.auction_house_id)).scalars()) == [horde]
+        assert list(conn.execute(select(pc.c.auction_house_id)).scalars()) == [horde]
         assert sorted(conn.execute(select(snap.c.auction_house_id)).scalars()) == sorted([horde, neutral])
         assert conn.execute(select(func.count()).select_from(schema.snapshot_bodies)).scalar_one() == 2
         db.upgrade(conn)  # back to the newest revision, for the tests after it
@@ -775,10 +774,9 @@ ENDS_DAILY = sa.table(
 )
 
 
-def test_0037_splits_the_last_eight_days_of_ends_by_hours_and_by_stack(database: db.Database) -> None:
-    """Sold and unsold by hours up, sold and expired by stack; ambiguous ends and older days are left out."""
+def test_0037_replaces_the_ends_with_two_empty_tables(database: db.Database) -> None:
+    """The old ends are dropped, not carried over (which took over half an hour on prod)."""
     ah = schema.auction_houses
-    today = datetime.now(UTC).date()
     with database.engine.begin() as conn:
         command.downgrade(db.alembic_config(conn), "0036")
         house = int(
@@ -788,35 +786,19 @@ def test_0037_splits_the_last_eight_days_of_ends_by_hours_and_by_stack(database:
                 .returning(ah.c.id)
             ).scalar_one()
         )
-
-        def end(day: date, stack: int, age_h: int, outcome: str, auctions: int) -> dict[str, object]:
-            return {
-                "auction_house_id": house,
-                "item_id": 7,
-                "day": day,
-                "stack": stack,
-                "age_h": age_h,
-                "outcome": outcome,
-                "auctions": auctions,
-                "units": auctions * stack,
-            }
-
         conn.execute(
-            ENDS_DAILY.insert(),
-            [
-                end(today, 5, 2, "sold", 3),
-                end(today, 1, 2, "bid_won", 1),
-                end(today, 5, 2, "expired", 2),
-                end(today, 5, 2, "pulled", 4),
-                end(today, 1, 3, "relisted", 1),
-                end(today, 1, 4, "ambiguous", 9),
-                end(today - timedelta(days=9), 5, 2, "sold", 50),  # older than ENDS_DAYS
-            ],
+            ENDS_DAILY.insert().values(
+                auction_house_id=house,
+                item_id=7,
+                day=datetime.now(UTC).date(),
+                stack=5,
+                age_h=2,
+                outcome="sold",
+                auctions=3,
+                units=15,
+            )
         )
         db.upgrade(conn)
         assert "auction_ends_daily" not in inspect(conn).get_table_names()
-        h, k = schema.auction_ends_hours, schema.auction_ends_stacks
-        hours = conn.execute(select(h.c.age_h, h.c.sold, h.c.unsold).order_by(h.c.age_h)).all()
-        assert [tuple(r) for r in hours] == [(2, 4, 6), (3, 0, 1)]
-        stacks = conn.execute(select(k.c.stack, k.c.sold, k.c.expired).order_by(k.c.stack)).all()
-        assert [tuple(r) for r in stacks] == [(1, 1, 0), (5, 3, 2)]
+        for table in (schema.auction_ends_hours, schema.auction_ends_stacks):
+            assert conn.execute(select(func.count()).select_from(table)).scalar_one() == 0
