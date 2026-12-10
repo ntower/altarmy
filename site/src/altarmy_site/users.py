@@ -37,6 +37,14 @@ TRUST_GAIN = 0.1  # per screened scan that was accepted, up to 1
 TRUST_LOSS = 0.5  # a quarantined scan multiplies the trust by this
 
 
+def lock(conn: Connection, user_uid: str) -> None:
+    """Hold the user's row until the transaction ends (`SELECT ... FOR UPDATE`; SQLite, which writes one
+    transaction at a time, ignores it), so the user's uploads run one after another: two at once both
+    replaced the same characters and the second's inserts broke `characters`' unique key."""
+    t = schema.users
+    conn.execute(select(t.c.uid).where(t.c.uid == user_uid).with_for_update())
+
+
 def trust(conn: Connection, user_uid: str) -> float:
     """How far the user's scans are trusted, 0..1 (1 for unknown users): `prices.screen` allows fewer
     wild prices the lower it is."""

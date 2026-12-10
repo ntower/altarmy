@@ -224,6 +224,7 @@ def _save_characters(
 ) -> Imported:
     is_beta = versions.get(game_version).is_beta_realm
     chars = [c for c in chars if not is_beta(c.realm)]
+    users.lock(conn, user_uid)  # the user's uploads one at a time, to the end of the transaction
     service.replace_characters(conn, user_uid, game_version, chars, keep_holdings, source)
     service.bump_data_version(conn, user_uid, game_version)
     groups = tuple((g.realm, g.faction, len(g.characters)) for g in service.realm_groups(game_version, chars))
