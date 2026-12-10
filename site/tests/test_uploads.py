@@ -1,16 +1,17 @@
 """Uploaded addon files: characters replace the uploader's, scans pool per auction house."""
 
 import gzip
+import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import Connection, select
 
-from altarmy_site import book, prices, schema, service, store, uploads, users
+from altarmy_site import book, db, prices, schema, service, store, uploads, users
 from altarmy_site.auth import User
 
 from .addon_fixtures import PROFIT_EXPORT
-from .conftest import FOREVER, ME, book_scan, saved_book
+from .conftest import FOREVER, ME, TEST_DATABASE_URL, book_scan, saved_book
 from .test_altarmy import ALTARMY_SV
 from .test_auctionator import _entry, _saved_variables
 
@@ -295,3 +296,29 @@ def test_the_betas_characters_and_scans_are_left_out(conn: Connection) -> None:
     assert {c.realm for c in store.load_characters(conn, ME, FOREVER)} == {"Dreamscythe"}
     # TBC has no beta: a realm of that name is kept there
     assert uploads.ingest(conn, ME, "tbc", "altarmy", on_beta, None, now=NOW).characters == 4
+
+
+@pytest.mark.skipif(not TEST_DATABASE_URL, reason="two transactions at once: Postgres only")
+def test_a_users_uploads_at_once_run_one_after_the_other(database: db.Database) -> None:
+    """Sync sending a file again while the first upload of it is still running: the second waits for the
+    first, then replaces the characters it saved (it used to break `characters`' unique key)."""
+    second_done = threading.Event()
+    failed: list[BaseException] = []
+
+    def second() -> None:
+        try:
+            with database.begin() as conn:
+                uploads.ingest(conn, ME, FOREVER, "altarmy", ALTARMY_SV, None, now=NOW)
+        except BaseException as e:  # the test thread reports it
+            failed.append(e)
+        second_done.set()
+
+    with database.begin() as conn:
+        uploads.ingest(conn, ME, FOREVER, "altarmy", ALTARMY_SV, None, now=NOW)
+        worker = threading.Thread(target=second)
+        worker.start()
+        assert not second_done.wait(1.0)  # held until the first commits
+    worker.join(30)
+    assert second_done.is_set() and failed == []
+    with database.begin() as conn:
+        assert store.count_characters(conn, ME, FOREVER) == 4
