@@ -46,7 +46,8 @@ SALES_GAP = timedelta(minutes=30)  # scans further apart than this say nothing o
 # snapshots further apart than this say nothing (`versions.GameVersion.snapshot_gap`, the same everywhere)
 FEED_GAP = timedelta(minutes=75)
 FEED_LIVE = timedelta(hours=3)  # a house with a snapshot this recent has a live feed: it counts the sales
-HOURLY_DAYS = 14  # price_hourly and auction_ends_daily keep this many days
+HOURLY_DAYS = 14  # price_hourly keeps this many days
+ENDS_DAYS = 8  # auction_ends_hours and auction_ends_stacks keep this many: the merge reads 7 (FEED_DAYS)
 LAUNCH_DAYS = 14  # a house's first days after its first scan or snapshot: prices settle (`in_launch`)
 # the half-lives of the time-weighted market price (`ewma`): a day's, and three days' for the trend
 EWMA_SHORT = timedelta(hours=24)
@@ -1067,8 +1068,9 @@ def prune(conn: Connection, now: datetime | None = None, keep_days: int = KEEP_D
     Alt Army scans' full scans, snapshots older than `keep_days` and their observations (a snapshot
     `price_current` still points at stays, and so does one whose full scan the archive lacks), and daily
     rows older than DAILY_KEEP_DAYS; and the feed snapshots' auctions once their own, earlier track has them
-    (`archive.AUCTIONS`). And, archived or not, the hourly rows older than HOURLY_DAYS (the merge has rolled
-    them up; the archived full scans hold them) and copy counts older than COPY_DAYS."""
+    (`archive.AUCTIONS`). And, archived or not, the hourly rows older than HOURLY_DAYS and the ended auctions
+    older than ENDS_DAYS (the merge has rolled them up; the archived full scans hold them) and copy counts
+    older than COPY_DAYS."""
     now = db.utc(now or db.utcnow())
     snap, obs, pc = schema.price_snapshots, schema.price_observations, schema.price_current
     bodies = schema.snapshot_bodies
@@ -1102,9 +1104,10 @@ def prune(conn: Connection, now: datetime | None = None, keep_days: int = KEEP_D
         last_day = min(now.date() - timedelta(days=DAILY_KEEP_DAYS + 1), through)
         for t in (schema.price_daily, schema.price_sales_daily):
             conn.execute(delete(t).where(t.c.day <= last_day))
-    recent = now.date() - timedelta(days=HOURLY_DAYS)
-    for t in (schema.price_hourly, schema.auction_ends_daily):
-        conn.execute(delete(t).where(t.c.day < recent))
+    hourly = schema.price_hourly
+    conn.execute(delete(hourly).where(hourly.c.day < now.date() - timedelta(days=HOURLY_DAYS)))
+    for t in (schema.auction_ends_hours, schema.auction_ends_stacks):
+        conn.execute(delete(t).where(t.c.day < now.date() - timedelta(days=ENDS_DAYS)))
     cc = schema.copy_counts
     conn.execute(delete(cc).where(cc.c.hour < now - timedelta(days=COPY_DAYS)))
 

@@ -279,7 +279,9 @@ def test_flows_count_auctions_units_and_what_sold_went_for() -> None:
         (10, 1, "bid_won"): Tally(1, 1, 60),
         (10, 5, "posted"): Tally(1, 5, 0),
     }
-    assert snapshots.end_counts(d) == {}  # both were up before the feed began: their ages are unknown
+    assert snapshots.end_counts(d) == snapshots.EndCounts(
+        {}, {}
+    )  # both were up before the feed began: their ages are unknown
 
 
 def test_end_counts_are_by_hours_up() -> None:
@@ -288,7 +290,30 @@ def test_end_counts_are_by_hours_up() -> None:
         snap(T0 + HOUR, auction(1, 10, unit=100, qty=5), auction(9, 10, unit=300, left="VERY_LONG")),
         snap(T0 + 2 * HOUR, auction(9, 10, unit=300, left="VERY_LONG")),
     )
-    assert snapshots.end_counts(d) == {(10, 5, 1, "sold"): Tally(1, 5, 0)}
+    assert snapshots.end_counts(d) == snapshots.EndCounts({(10, 1): (1, 0)}, {(10, 5): (1, 0)})
+
+
+def test_end_counts_count_unsold_by_hours_and_only_expired_by_stack() -> None:
+    def ended(item: int, qty: int, age: int, outcome: snapshots.Outcome) -> snapshots.Ended:
+        a = snapshots.Auction(1, item, qty, 100, None, "LONG")
+        return snapshots.Ended(Live(a, 0, 0, 0, None), outcome, age)
+
+    d = snapshots.Diff(
+        HouseState(0),
+        follows=True,
+        stale=False,
+        ended=(
+            ended(10, 5, 2, "sold"),
+            ended(10, 5, 2, "bid_won"),
+            ended(10, 5, 2, "expired"),
+            ended(10, 1, 2, "pulled"),
+            ended(10, 1, 3, "relisted"),
+            ended(10, 1, 3, "ambiguous"),
+        ),
+    )
+    assert snapshots.end_counts(d) == snapshots.EndCounts(
+        {(10, 2): (2, 2), (10, 3): (0, 1)}, {(10, 5): (2, 1)}
+    )
 
 
 def test_sell_through_is_sold_against_run_out() -> None:

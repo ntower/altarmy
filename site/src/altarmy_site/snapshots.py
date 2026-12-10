@@ -364,18 +364,35 @@ def flows(d: Diff) -> dict[tuple[int, int, str], Tally]:
     return out
 
 
-def end_counts(d: Diff) -> dict[tuple[int, int, int, str], Tally]:
-    """Per (item, stack size, hours up, outcome) of the auctions that ended with a known age: what time to
-    sell is worked out from (`km_median`)."""
-    out: dict[tuple[int, int, int, str], Tally] = {}
+UNSOLD: tuple[Outcome, ...] = ("expired", "pulled", "relisted")  # left unsold: censored for time to sell
+
+
+@dataclass(frozen=True)
+class EndCounts:
+    """The auctions that ended with a known age, counted two ways: `hours` per (item, whole hours up) as
+    (sold, unsold), what time to sell is worked out from (`km_median`); `stacks` per (item, stack size) as
+    (sold, expired), sell-through by stack. An ambiguous end counts neither way."""
+
+    hours: dict[tuple[int, int], tuple[int, int]]
+    stacks: dict[tuple[int, int], tuple[int, int]]
+
+
+def end_counts(d: Diff) -> EndCounts:
+    """What ended between the two snapshots, as `EndCounts`."""
+    hours: dict[tuple[int, int], tuple[int, int]] = {}
+    stacks: dict[tuple[int, int], tuple[int, int]] = {}
     for e in d.ended:
         if e.age_h is None:
             continue
         a = e.live.auction
-        key = (a.item_id, a.quantity, e.age_h, e.outcome)
-        t = out.get(key, Tally())
-        out[key] = Tally(t.auctions + 1, t.units + a.quantity, 0)
-    return out
+        sold = e.outcome in SOLD
+        if sold or e.outcome in UNSOLD:
+            s, u = hours.get((a.item_id, e.age_h), (0, 0))
+            hours[(a.item_id, e.age_h)] = (s + sold, u + (not sold))
+        if sold or e.outcome == "expired":
+            s, x = stacks.get((a.item_id, a.quantity), (0, 0))
+            stacks[(a.item_id, a.quantity)] = (s + sold, x + (not sold))
+    return EndCounts(hours, stacks)
 
 
 def sell_through(sold: int, expired: int) -> float | None:

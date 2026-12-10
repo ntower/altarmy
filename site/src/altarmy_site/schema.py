@@ -672,10 +672,13 @@ auction_state = Table(
     Column("body", LargeBinary, nullable=False),
 )
 
-# How the auctions that ended between hourly snapshots ended, by stack size and whole hours up
-# (`snapshots.end_counts`), per house, item and UTC day: what time to sell is worked out from. Kept 14 days.
-auction_ends_daily = Table(
-    "auction_ends_daily",
+# The auctions that ended between hourly snapshots with a known age, per house, UTC day and item, counted two
+# ways (`snapshots.end_counts`; revision 0037 split them from one table by stack and hours up, which made
+# a row of nearly every auction): what time to sell and sell-through by stack are worked out from. Kept
+# `prices.ENDS_DAYS`. By whole hours up: sold (bought out or won by a bid) and unsold (ran out, pulled or
+# relisted; an ambiguous end counts neither way).
+auction_ends_hours = Table(
+    "auction_ends_hours",
     metadata,
     Column(
         "auction_house_id",
@@ -683,14 +686,30 @@ auction_ends_daily = Table(
         ForeignKey("auction_houses.id", ondelete="CASCADE"),
         nullable=False,
     ),
-    Column("item_id", Integer, nullable=False),
     Column("day", Date, nullable=False),
-    Column("stack", Integer, nullable=False),
+    Column("item_id", Integer, nullable=False),
     Column("age_h", Integer, nullable=False),
-    Column("outcome", String(16), nullable=False),  # snapshots.Outcome
-    Column("auctions", Integer, nullable=False),
-    Column("units", Integer, nullable=False),
-    PrimaryKeyConstraint("auction_house_id", "item_id", "day", "stack", "age_h", "outcome"),
+    Column("sold", Integer, nullable=False),
+    Column("unsold", Integer, nullable=False),
+    PrimaryKeyConstraint("auction_house_id", "day", "item_id", "age_h"),
+)
+
+# ... and by stack size: sold and expired (ran out)
+auction_ends_stacks = Table(
+    "auction_ends_stacks",
+    metadata,
+    Column(
+        "auction_house_id",
+        Integer,
+        ForeignKey("auction_houses.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("day", Date, nullable=False),
+    Column("item_id", Integer, nullable=False),
+    Column("stack", Integer, nullable=False),
+    Column("sold", Integer, nullable=False),
+    Column("expired", Integer, nullable=False),
+    PrimaryKeyConstraint("auction_house_id", "day", "item_id", "stack"),
 )
 
 # What sold, inferred from the units gone off the cheap end between two Alt Army scans

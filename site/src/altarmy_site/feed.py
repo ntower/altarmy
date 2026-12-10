@@ -8,8 +8,9 @@ stays put, so the next good one is told apart against the last good one.
 
 What a snapshot writes: `price_current` (ladders pooled as the addon pools them, an item no longer listed
 unlisted), `price_hourly` (the hour's slot), `price_daily` (low, high, available), `price_sales_daily`
-(units bought and what they went for, units pulled, and the auction counts), `auction_ends_daily` (how
-the auctions ended by hours up, for time to sell) and the house's state. No `price_observations`:
+(units bought and what they went for, units pulled, and the auction counts), `auction_ends_hours` and
+`auction_ends_stacks` (how the auctions ended, by hours up for time to sell and by stack size) and the
+house's state. No `price_observations`:
 `price_hourly` is the feed's history.
 
 `poll` is the hourly job (`altarmy-site feed`): every open fixed realm's mapped houses
@@ -27,7 +28,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, Table, func, select
 
 from . import archive, blizzard, book, db, prices, schema, snapshots
 from .versions import NEUTRAL, GameVersion
@@ -368,44 +369,49 @@ def _add_flows(
     db.upsert(conn, t, rows, ["auction_house_id", "item_id", "day"], list(columns))
 
 
-def _add_ends(
+def _add_ends(conn: Connection, auction_house_id: int, day: date, ends: snapshots.EndCounts) -> None:
+    """Add one snapshot's ended auctions to the day's `auction_ends_hours` and `auction_ends_stacks` rows."""
+    _add_counts(
+        conn, schema.auction_ends_hours, "age_h", ("sold", "unsold"), auction_house_id, day, ends.hours
+    )
+    _add_counts(
+        conn, schema.auction_ends_stacks, "stack", ("sold", "expired"), auction_house_id, day, ends.stacks
+    )
+
+
+def _add_counts(
     conn: Connection,
+    t: Table,
+    by: str,
+    counts: tuple[str, str],
     auction_house_id: int,
     day: date,
-    ends: Mapping[tuple[int, int, int, str], snapshots.Tally],
+    added: Mapping[tuple[int, int], tuple[int, int]],
 ) -> None:
-    """Add one snapshot's ended auctions to the day's `auction_ends_daily` rows."""
-    if not ends:
+    """Add (item, `by`) -> two counts to the day's rows of `t`."""
+    if not added:
         return
-    t = schema.auction_ends_daily
-    items = sorted({item for item, *_ in ends})
+    items = sorted({item for item, _ in added})
+    first, second = (t.c[c] for c in counts)
     stored = {
-        (r.item_id, r.stack, r.age_h, r.outcome): (r.auctions, r.units)
+        (r[0], r[1]): (r[2], r[3])
         for r in conn.execute(
-            select(t.c.item_id, t.c.stack, t.c.age_h, t.c.outcome, t.c.auctions, t.c.units).where(
+            select(t.c.item_id, t.c[by], first, second).where(
                 t.c.auction_house_id == auction_house_id, t.c.day == day, t.c.item_id.in_(items)
             )
         )
     }
     rows = []
-    for (item_id, stack, age_h, outcome), tally in sorted(ends.items()):
-        auctions, units = stored.get((item_id, stack, age_h, outcome), (0, 0))
+    for (item_id, key), (a, b) in sorted(added.items()):
+        had_a, had_b = stored.get((item_id, key), (0, 0))
         rows.append(
             {
                 "auction_house_id": auction_house_id,
-                "item_id": item_id,
                 "day": day,
-                "stack": stack,
-                "age_h": age_h,
-                "outcome": outcome,
-                "auctions": auctions + tally.auctions,
-                "units": units + tally.units,
+                "item_id": item_id,
+                by: key,
+                counts[0]: had_a + a,
+                counts[1]: had_b + b,
             }
         )
-    db.upsert(
-        conn,
-        t,
-        rows,
-        ["auction_house_id", "item_id", "day", "stack", "age_h", "outcome"],
-        ["auctions", "units"],
-    )
+    db.upsert(conn, t, rows, ["auction_house_id", "day", "item_id", by], list(counts))

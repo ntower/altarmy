@@ -161,9 +161,11 @@ def test_hours_and_ends_are_recorded(conn: Connection) -> None:
     unpacked = prices.unpack_hours(hours)
     assert unpacked[at(T0).hour] == prices.Hour(300, 300, 1, 1)
     assert unpacked[at(T0 + HOUR).hour] == prices.Hour(100, 100, 6, 2)
-    e = schema.auction_ends_daily
-    ends = conn.execute(select(e.c.item_id, e.c.stack, e.c.age_h, e.c.outcome, e.c.auctions, e.c.units)).all()
-    assert [tuple(r) for r in ends] == [(ORE, 5, 1, "sold", 1, 5)]
+    h, k = schema.auction_ends_hours, schema.auction_ends_stacks
+    by_hours = conn.execute(select(h.c.item_id, h.c.age_h, h.c.sold, h.c.unsold)).all()
+    assert [tuple(r) for r in by_hours] == [(ORE, 1, 1, 0)]
+    by_stack = conn.execute(select(k.c.item_id, k.c.stack, k.c.sold, k.c.expired)).all()
+    assert [tuple(r) for r in by_stack] == [(ORE, 5, 1, 0)]
 
 
 def test_a_newer_addon_scan_wins_and_an_older_one_is_passed_over(conn: Connection) -> None:
@@ -232,6 +234,19 @@ def test_prune_keeps_two_weeks_of_hours(conn: Connection) -> None:
     assert conn.execute(select(schema.price_hourly.c.item_id)).all() != []
     prices.prune(conn, at(T0) + timedelta(days=prices.HOURLY_DAYS + 1))
     assert conn.execute(select(schema.price_hourly.c.item_id)).all() == []
+
+
+def test_prune_keeps_the_ends_the_merge_reads(conn: Connection) -> None:
+    assert prices.ENDS_DAYS > merge.FEED_DAYS
+    ah = house(conn)
+    record(conn, ah, snap(T0, auction(9, ORE, unit=300, left="VERY_LONG")))
+    record(conn, ah, snap(T0 + HOUR, auction(1, ORE, unit=100), auction(9, ORE, unit=300, left="VERY_LONG")))
+    record(conn, ah, snap(T0 + 2 * HOUR, auction(9, ORE, unit=300, left="VERY_LONG")))
+    ends = (schema.auction_ends_hours, schema.auction_ends_stacks)
+    prices.prune(conn, at(T0) + timedelta(days=prices.ENDS_DAYS))
+    assert all(conn.execute(select(t.c.item_id)).all() != [] for t in ends)
+    prices.prune(conn, at(T0) + timedelta(days=prices.ENDS_DAYS + 1))
+    assert all(conn.execute(select(t.c.item_id)).all() == [] for t in ends)
 
 
 # --- the merge over the snapshots ---------------------------------------------------------------------

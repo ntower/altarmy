@@ -21,7 +21,7 @@ From the hourly snapshots (`feed.py`), over the last FEED_DAYS days:
 
 - `price_daily.open`/`close`: the market price in the day's first and last hour (`price_hourly`), whose
   market prices are also the day's samples where it has no observations (the snapshots write none).
-- `ttl_hours`: the hours by which half the auctions sell (`snapshots.km_median` over `auction_ends_daily`
+- `ttl_hours`: the hours by which half the auctions sell (`snapshots.km_median` over `auction_ends_hours`
   and the auctions still live in `auction_state`); `sell_through` the share of auctions that sold rather
   than ran out; `stacks` the same per stack size.
 - `resolved_2d`/`resolved_days`: the auctions that ended (sold, won or ran out; for a day of addon scans
@@ -241,22 +241,29 @@ def _hours(
 def _feed(conn: Connection, auction_house_id: int, today: date) -> dict[int, Feed]:
     """{item_id: Feed} from the ended auctions and the day's sales of the last FEED_DAYS days."""
     since = today - timedelta(days=FEED_DAYS)
-    ends = schema.auction_ends_daily
     events: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
     censored: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
     stacks: dict[int, dict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
-    for r in conn.execute(
-        select(ends.c.item_id, ends.c.stack, ends.c.age_h, ends.c.outcome, ends.c.auctions).where(
-            ends.c.auction_house_id == auction_house_id, ends.c.day > since, ends.c.day <= today
-        )
+    hours = schema.auction_ends_hours
+    for item_id, age_h, sold, unsold in conn.execute(
+        select(hours.c.item_id, hours.c.age_h, func.sum(hours.c.sold), func.sum(hours.c.unsold))
+        .where(hours.c.auction_house_id == auction_house_id, hours.c.day > since, hours.c.day <= today)
+        .group_by(hours.c.item_id, hours.c.age_h)
     ):
-        if r.outcome in snapshots.SOLD:
-            events[r.item_id][r.age_h] += r.auctions
-            stacks[r.item_id][r.stack][0] += r.auctions
-        elif r.outcome != "ambiguous":
-            censored[r.item_id][r.age_h] += r.auctions
-            if r.outcome == "expired":
-                stacks[r.item_id][r.stack][1] += r.auctions
+        if sold:
+            events[item_id][age_h] += int(sold)
+        if unsold:
+            censored[item_id][age_h] += int(unsold)
+    by_stack = schema.auction_ends_stacks
+    for item_id, stack, sold, expired in conn.execute(
+        select(by_stack.c.item_id, by_stack.c.stack, func.sum(by_stack.c.sold), func.sum(by_stack.c.expired))
+        .where(
+            by_stack.c.auction_house_id == auction_house_id, by_stack.c.day > since, by_stack.c.day <= today
+        )
+        .group_by(by_stack.c.item_id, by_stack.c.stack)
+    ):
+        stacks[item_id][stack][0] += int(sold)
+        stacks[item_id][stack][1] += int(expired)
     state = schema.auction_state
     body = conn.execute(
         select(state.c.body).where(state.c.auction_house_id == auction_house_id)
