@@ -761,6 +761,7 @@ def test_0036_drops_what_the_feed_derived_for_neutral_houses(database: db.Databa
             assert list(conn.execute(select(table.c.auction_house_id)).scalars()) == [horde]
         assert sorted(conn.execute(select(snap.c.auction_house_id)).scalars()) == sorted([horde, neutral])
         assert conn.execute(select(func.count()).select_from(schema.snapshot_bodies)).scalar_one() == 2
+        db.upgrade(conn)  # back to the newest revision, for the tests after it
 
 
 # auction_ends_daily as revisions 0026 to 0036 had it (0037 split it)
