@@ -444,6 +444,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/public/writ-realms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Writ Realms
+         * @description Public, no sign-in: the open fixed realms whose Alliance or Horde house has prices from the last
+         *     `writprices.REALM_DATA_DAYS` days, in the version's order, for the Writ route planner's realm pick
+         *     (`writprices.writ_realms`). 400 for a version that isn't one or has no fixed realms. Cached and open
+         *     to `WRIT_PRICES_ORIGINS` as writ-prices is (the middleware).
+         */
+        get: operations["get_writ_realms_api_public_writ_realms_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rank": {
         parameters: {
             query?: never;
@@ -2591,6 +2614,13 @@ export interface components {
              */
             resolved_min: number;
         };
+        /** WritHouseOut */
+        WritHouseOut: {
+            /** Blizzardhouse */
+            blizzardHouse: number | null;
+            /** Dataat */
+            dataAt: string;
+        };
         /** WritItemOut */
         WritItemOut: {
             /** Levels */
@@ -2629,6 +2659,30 @@ export interface components {
             realmLabel: string;
             /** Sources */
             sources: string[];
+        };
+        /** WritRealmOut */
+        WritRealmOut: {
+            /** Factions */
+            factions: {
+                [key: string]: components["schemas"]["WritHouseOut"] | null;
+            };
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Region */
+            region: string;
+            /** Ruleset */
+            ruleset: string;
+        };
+        /** WritRealmsOut */
+        WritRealmsOut: {
+            /** Format */
+            format: number;
+            /** Gameversion */
+            gameVersion: string;
+            /** Realms */
+            realms: components["schemas"]["WritRealmOut"][];
         };
         /** ZoneRun */
         ZoneRun: {
@@ -3461,6 +3515,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WritPricesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_writ_realms_api_public_writ_realms_get: {
+        parameters: {
+            query?: {
+                /** @description forever */
+                game_version?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WritRealmsOut"];
                 };
             };
             /** @description Validation Error */

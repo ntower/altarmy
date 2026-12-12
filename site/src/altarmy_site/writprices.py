@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import threading
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import Connection, func, select
 
@@ -24,6 +24,8 @@ from . import book, db, prices, schema, turnins, versions
 from .versions import GameVersion
 
 FORMAT = 1
+# a house is offered (`writ_realms`) while it has an accepted scan or snapshot this recent
+REALM_DATA_DAYS = 30
 MAX_LEVELS = 13  # levels served per item (a stored ladder's 12 and its tail); any more pooled into the last
 
 
@@ -48,6 +50,55 @@ class WritPrices:
 
 class NoPrices(LookupError):
     """The house has no accepted scan or snapshot yet."""
+
+
+@dataclass(frozen=True)
+class RealmHouse:
+    data_at: datetime  # the house's newest accepted scan or snapshot, of any source
+    blizzard_house: int | None  # Blizzard's auction house id, if mapped
+
+
+@dataclass(frozen=True)
+class WritRealm:
+    realm: versions.RealmSpec
+    factions: dict[str, RealmHouse | None]  # by `versions.FACTIONS`; None: no recent prices
+
+
+def writ_realms(conn: Connection, version: GameVersion, now: datetime | None = None) -> list[WritRealm]:
+    """The open fixed realms with prices to serve, in the version's order: each whose Alliance or Horde house
+    has an accepted scan or snapshot of any source within `REALM_DATA_DAYS`; a faction without one is None.
+    Never the neutral house. ValueError for a version without fixed realms."""
+    if not version.realms:
+        raise ValueError(f"{version.label} has no fixed realms.")
+    specs = [r for r in version.realms if r.open]
+    if not specs:
+        return []
+    since = (now or db.utcnow()) - timedelta(days=REALM_DATA_DAYS)
+    ah, snap = schema.auction_houses, schema.price_snapshots
+    rows = conn.execute(
+        select(ah.c.realm, ah.c.faction, func.max(snap.c.scanned_at).label("data_at"))
+        .join(snap, snap.c.auction_house_id == ah.c.id)
+        .where(
+            ah.c.game_version == version.key,
+            ah.c.realm.in_([r.name for r in specs]),
+            ah.c.faction.in_(versions.FACTIONS),
+            snap.c.status == "accepted",
+            snap.c.scanned_at >= since,
+        )
+        .group_by(ah.c.realm, ah.c.faction)
+        .order_by(ah.c.realm, ah.c.faction)
+    )
+    newest = {(r.realm, r.faction): db.utc(r.data_at) for r in rows}
+    out = []
+    for spec in specs:
+        houses = dict(spec.blizzard_houses)
+        factions = {
+            f: None if (spec.name, f) not in newest else RealmHouse(newest[spec.name, f], houses.get(f))
+            for f in versions.FACTIONS
+        }
+        if any(factions.values()):
+            out.append(WritRealm(spec, factions))
+    return out
 
 
 def fixed_realm(version: GameVersion, realm_key: str, faction: str) -> versions.RealmSpec:

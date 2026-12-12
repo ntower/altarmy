@@ -4,14 +4,14 @@ Money is integer copper on the wire; the front end formats it. Handlers are plai
 them in its threadpool, so a slow request never stalls the others.
 Each handler opens its own connection from the shared `db.Database` (never shared across threads).
 
-Every route but /api/config, /api/versions and /api/public/writ-prices has a user (`CurrentUser`):
+Every route but /api/config, /api/versions and the public ones (`PUBLIC_PATHS`) has a user (`CurrentUser`):
 whoever the Firebase ID token sent as a bearer token says (401 without one). Every tier, anonymous guests
 included, gets every route.
 The watcher and Alt Army Sync sign in to the same Firebase project with an email and password (`signin`),
 so their uploads carry an ID token like the browser's. Every request is rate-limited
 per client IP and per user (`ratelimit`), and no /api response may be cached (Firebase Hosting's CDN sits
-in front), but /api/public/writ-prices: public, cached a few minutes and open to the guild's Writ route
-planner's origins (`WRIT_PRICES_ORIGINS`), the one route with CORS.
+in front), but /api/public/writ-prices and /api/public/writ-realms: public, cached a few minutes and open to
+the guild's Writ route planner's origins (`WRIT_PRICES_ORIGINS`), the only routes with CORS.
 """
 
 from __future__ import annotations
@@ -873,6 +873,25 @@ class WritPricesOut(_Camel):
     data_at: str  # the house's newest accepted scan or snapshot
     sources: list[str]  # of the prices served: blizzard_api ("Auction data from Blizzard Entertainment")
     items: dict[str, WritItemOut]
+
+
+class WritHouseOut(_Camel):
+    data_at: str  # ISO 8601 UTC: the house's newest accepted scan or snapshot, of any source
+    blizzard_house: int | None  # Blizzard's auction house id, if mapped (versions.BLIZZARD_HOUSES)
+
+
+class WritRealmOut(_Camel):
+    key: str  # the fixed realm's key, writ-prices' `realm`
+    label: str
+    region: str  # a versions.REGIONS key: americas, europe, asia
+    ruleset: str  # a versions.RULESETS key: normal, pvp, ...
+    factions: dict[str, WritHouseOut | None]  # Alliance and Horde; None: no prices this month
+
+
+class WritRealmsOut(_Camel):
+    format: int
+    game_version: str
+    realms: list[WritRealmOut]
 
 
 class Me(BaseModel):
@@ -3294,6 +3313,42 @@ def get_writ_prices(
     )
 
 
+@router.get("/public/writ-realms")
+def get_writ_realms(
+    request: Request, game_version: Annotated[str, Query(description="forever")] = ""
+) -> WritRealmsOut:
+    """Public, no sign-in: the open fixed realms whose Alliance or Horde house has prices from the last
+    `writprices.REALM_DATA_DAYS` days, in the version's order, for the Writ route planner's realm pick
+    (`writprices.writ_realms`). 400 for a version that isn't one or has no fixed realms. Cached and open
+    to `WRIT_PRICES_ORIGINS` as writ-prices is (the middleware)."""
+    state = _states(request).get(game_version)
+    if state is None:
+        raise HTTPException(400, f"Unknown game version {game_version!r}.")
+    if not state.version.realms:
+        raise HTTPException(400, f"{state.version.label} has no fixed realms.")
+    with _connect(state) as conn:
+        found = writprices.writ_realms(conn, state.version)
+    return WritRealmsOut(
+        format=writprices.FORMAT,
+        game_version=state.key,
+        realms=[
+            WritRealmOut(
+                key=r.realm.key,
+                label=r.realm.label,
+                region=r.realm.region,
+                ruleset=r.realm.ruleset,
+                factions={
+                    f: None
+                    if h is None
+                    else WritHouseOut(data_at=_iso(h.data_at), blizzard_house=h.blizzard_house)
+                    for f, h in r.factions.items()
+                },
+            )
+            for r in found
+        ],
+    )
+
+
 @router.get("/versions")
 def get_versions(request: Request) -> list[VersionOut]:
     """The game versions served, each with the build its data comes from."""
@@ -3319,8 +3374,11 @@ def get_versions(request: Request) -> list[VersionOut]:
 
 
 WRIT_PRICES_PATH = "/api/public/writ-prices"
+WRIT_REALMS_PATH = "/api/public/writ-realms"
+# the public routes: no sign-in, cached for the planner's origins and open to them (the middleware)
+PUBLIC_PATHS = frozenset({WRIT_PRICES_PATH, WRIT_REALMS_PATH})
 # The guild's Writ route planner (Firebase project kiba-elp) and its Vite dev and preview servers: the only
-# origins any route answers cross-origin, and only on WRIT_PRICES_PATH (GET, no credentials)
+# origins any route answers cross-origin, and only on PUBLIC_PATHS (GET, no credentials)
 WRIT_PRICES_ORIGINS = frozenset(
     {
         "https://kiba-elp.web.app",
@@ -3329,7 +3387,7 @@ WRIT_PRICES_ORIGINS = frozenset(
         "http://localhost:4173",
     }
 )
-WRIT_PRICES_MAX_AGE = 300  # seconds browsers and Hosting's CDN keep a writ prices answer
+WRIT_PRICES_MAX_AGE = 300  # seconds browsers and Hosting's CDN keep a public route's answer
 
 
 class _SpaFiles(StaticFiles):
@@ -3390,7 +3448,7 @@ def create_app(
     ) -> Response:
         if not request.url.path.startswith("/api/"):
             return await call_next(request)
-        public = request.url.path == WRIT_PRICES_PATH
+        public = request.url.path in PUBLIC_PATHS
         origin = request.headers.get("Origin")
         cors = public and origin in WRIT_PRICES_ORIGINS
         peer = request.client.host if request.client else None

@@ -4738,6 +4738,31 @@
         "title": "VersionOut",
         "type": "object"
       },
+      "WritHouseOut": {
+        "properties": {
+          "blizzardHouse": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blizzardhouse"
+          },
+          "dataAt": {
+            "title": "Dataat",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataAt",
+          "blizzardHouse"
+        ],
+        "title": "WritHouseOut",
+        "type": "object"
+      },
       "WritItemOut": {
         "properties": {
           "levels": {
@@ -4862,6 +4887,75 @@
           "items"
         ],
         "title": "WritPricesOut",
+        "type": "object"
+      },
+      "WritRealmOut": {
+        "properties": {
+          "factions": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/WritHouseOut"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Factions",
+            "type": "object"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "region": {
+            "title": "Region",
+            "type": "string"
+          },
+          "ruleset": {
+            "title": "Ruleset",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "region",
+          "ruleset",
+          "factions"
+        ],
+        "title": "WritRealmOut",
+        "type": "object"
+      },
+      "WritRealmsOut": {
+        "properties": {
+          "format": {
+            "title": "Format",
+            "type": "integer"
+          },
+          "gameVersion": {
+            "title": "Gameversion",
+            "type": "string"
+          },
+          "realms": {
+            "items": {
+              "$ref": "#/components/schemas/WritRealmOut"
+            },
+            "title": "Realms",
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "gameVersion",
+          "realms"
+        ],
+        "title": "WritRealmsOut",
         "type": "object"
       },
       "ZoneRun": {
@@ -6300,6 +6394,49 @@
           }
         },
         "summary": "Get Writ Prices"
+      }
+    },
+    "/api/public/writ-realms": {
+      "get": {
+        "description": "Public, no sign-in: the open fixed realms whose Alliance or Horde house has prices from the last\n`writprices.REALM_DATA_DAYS` days, in the version's order, for the Writ route planner's realm pick\n(`writprices.writ_realms`). 400 for a version that isn't one or has no fixed realms. Cached and open\nto `WRIT_PRICES_ORIGINS` as writ-prices is (the middleware).",
+        "operationId": "get_writ_realms_api_public_writ_realms_get",
+        "parameters": [
+          {
+            "description": "forever",
+            "in": "query",
+            "name": "game_version",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "forever",
+              "title": "Game Version",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WritRealmsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Writ Realms"
       }
     },
     "/api/rank": {
