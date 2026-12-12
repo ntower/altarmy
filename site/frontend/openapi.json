@@ -4738,6 +4738,132 @@
         "title": "VersionOut",
         "type": "object"
       },
+      "WritItemOut": {
+        "properties": {
+          "levels": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Levels",
+            "type": "array"
+          },
+          "listed": {
+            "title": "Listed",
+            "type": "boolean"
+          },
+          "seenAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seenat"
+          },
+          "tail": {
+            "title": "Tail",
+            "type": "boolean"
+          },
+          "vendor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vendor"
+          }
+        },
+        "required": [
+          "listed",
+          "seenAt",
+          "levels",
+          "tail",
+          "vendor"
+        ],
+        "title": "WritItemOut",
+        "type": "object"
+      },
+      "WritPricesOut": {
+        "properties": {
+          "blizzardHouse": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blizzardhouse"
+          },
+          "dataAt": {
+            "title": "Dataat",
+            "type": "string"
+          },
+          "faction": {
+            "title": "Faction",
+            "type": "string"
+          },
+          "format": {
+            "title": "Format",
+            "type": "integer"
+          },
+          "gameVersion": {
+            "title": "Gameversion",
+            "type": "string"
+          },
+          "items": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WritItemOut"
+            },
+            "title": "Items",
+            "type": "object"
+          },
+          "realm": {
+            "title": "Realm",
+            "type": "string"
+          },
+          "realmLabel": {
+            "title": "Realmlabel",
+            "type": "string"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "format",
+          "gameVersion",
+          "realm",
+          "realmLabel",
+          "faction",
+          "blizzardHouse",
+          "dataAt",
+          "sources",
+          "items"
+        ],
+        "title": "WritPricesOut",
+        "type": "object"
+      },
       "ZoneRun": {
         "properties": {
           "profit": {
@@ -6107,6 +6233,73 @@
           }
         },
         "summary": "Get Professions"
+      }
+    },
+    "/api/public/writ-prices": {
+      "get": {
+        "description": "Public, no sign-in: what a fixed realm and faction's auction house lists of the Craftsman's Writs\nand the items their orders can mean (`writprices`), for the guild's Writ route planner. 400 for a\nversion, realm or faction that isn't one, 404 before the house has prices. Cached for\n`WRIT_PRICES_MAX_AGE` s and open to `WRIT_PRICES_ORIGINS` (the middleware).",
+        "operationId": "get_writ_prices_api_public_writ_prices_get",
+        "parameters": [
+          {
+            "description": "forever",
+            "in": "query",
+            "name": "game_version",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "forever",
+              "title": "Game Version",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a fixed open realm's key: americas-normal, ...",
+            "in": "query",
+            "name": "realm",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "a fixed open realm's key: americas-normal, ...",
+              "title": "Realm",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Alliance or Horde",
+            "in": "query",
+            "name": "faction",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Alliance or Horde",
+              "title": "Faction",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WritPricesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Writ Prices"
       }
     },
     "/api/rank": {

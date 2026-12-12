@@ -925,17 +925,24 @@ def load_books(
     out = {}
     for r in rows:
         ladder = book.decode(r.ladder)
-        if credible and r.median_7d and (r.scans_7d or 0) >= MIN_BASELINE_DAYS:
-            ladder = tuple(lv for lv in ladder if lv.age > 0 or lv.price >= STRAY * r.median_7d)
-        elif credible:
-            ladder = tuple(
-                lv
-                for lv, above in zip(ladder, (*ladder[1:], None), strict=True)
-                if lv.age > 0 or lv.tail or above is None or lv.price >= STRAY * above.price
-            )
+        if credible:
+            ladder = counted(ladder, r.median_7d, r.scans_7d)
         if ladder:
             out[r.item_id] = ladder
     return out
+
+
+def counted(ladder: book.Ladder, median_7d: int | None, scans_7d: int | None) -> book.Ladder:
+    """The levels of a ladder plans count on: without those first seen in the newest scan under STRAY of
+    the item's 7-day median (where it has MIN_BASELINE_DAYS days of one; before that, under STRAY of the
+    next level's price)."""
+    if median_7d and (scans_7d or 0) >= MIN_BASELINE_DAYS:
+        return tuple(lv for lv in ladder if lv.age > 0 or lv.price >= STRAY * median_7d)
+    return tuple(
+        lv
+        for lv, above in zip(ladder, (*ladder[1:], None), strict=True)
+        if lv.age > 0 or lv.tail or above is None or lv.price >= STRAY * above.price
+    )
 
 
 def book_sell_price(

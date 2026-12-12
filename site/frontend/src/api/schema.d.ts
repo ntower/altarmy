@@ -421,6 +421,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/public/writ-prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Writ Prices
+         * @description Public, no sign-in: what a fixed realm and faction's auction house lists of the Craftsman's Writs
+         *     and the items their orders can mean (`writprices`), for the guild's Writ route planner. 400 for a
+         *     version, realm or faction that isn't one, 404 before the house has prices. Cached for
+         *     `WRIT_PRICES_MAX_AGE` s and open to `WRIT_PRICES_ORIGINS` (the middleware).
+         */
+        get: operations["get_writ_prices_api_public_writ_prices_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rank": {
         parameters: {
             query?: never;
@@ -2568,6 +2591,45 @@ export interface components {
              */
             resolved_min: number;
         };
+        /** WritItemOut */
+        WritItemOut: {
+            /** Levels */
+            levels: [
+                number,
+                number
+            ][];
+            /** Listed */
+            listed: boolean;
+            /** Seenat */
+            seenAt: string | null;
+            /** Tail */
+            tail: boolean;
+            /** Vendor */
+            vendor: number | null;
+        };
+        /** WritPricesOut */
+        WritPricesOut: {
+            /** Blizzardhouse */
+            blizzardHouse: number | null;
+            /** Dataat */
+            dataAt: string;
+            /** Faction */
+            faction: string;
+            /** Format */
+            format: number;
+            /** Gameversion */
+            gameVersion: string;
+            /** Items */
+            items: {
+                [key: string]: components["schemas"]["WritItemOut"];
+            };
+            /** Realm */
+            realm: string;
+            /** Realmlabel */
+            realmLabel: string;
+            /** Sources */
+            sources: string[];
+        };
         /** ZoneRun */
         ZoneRun: {
             /** Profit */
@@ -3363,6 +3425,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_writ_prices_api_public_writ_prices_get: {
+        parameters: {
+            query?: {
+                /** @description forever */
+                game_version?: string;
+                /** @description a fixed open realm's key: americas-normal, ... */
+                realm?: string;
+                /** @description Alliance or Horde */
+                faction?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WritPricesOut"];
                 };
             };
             /** @description Validation Error */

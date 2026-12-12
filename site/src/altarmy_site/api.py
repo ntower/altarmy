@@ -4,12 +4,14 @@ Money is integer copper on the wire; the front end formats it. Handlers are plai
 them in its threadpool, so a slow request never stalls the others.
 Each handler opens its own connection from the shared `db.Database` (never shared across threads).
 
-Every route but /api/config and /api/versions has a user (`CurrentUser`): whoever the Firebase ID token
-sent as a bearer token says (401 without one). Every tier, anonymous guests included, gets every route.
+Every route but /api/config, /api/versions and /api/public/writ-prices has a user (`CurrentUser`):
+whoever the Firebase ID token sent as a bearer token says (401 without one). Every tier, anonymous guests
+included, gets every route.
 The watcher and Alt Army Sync sign in to the same Firebase project with an email and password (`signin`),
 so their uploads carry an ID token like the browser's. Every request is rate-limited
 per client IP and per user (`ratelimit`), and no /api response may be cached (Firebase Hosting's CDN sits
-in front).
+in front), but /api/public/writ-prices: public, cached a few minutes and open to the guild's Writ route
+planner's origins (`WRIT_PRICES_ORIGINS`), the one route with CORS.
 """
 
 from __future__ import annotations
@@ -39,7 +41,8 @@ from fastapi import (
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 from sqlalchemy import Connection
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
@@ -67,6 +70,7 @@ from . import (
     users,
     vendorruns,
     versions,
+    writprices,
 )
 from . import signals as price_signals
 from .versions import GameVersion, GameVersionKey
@@ -843,6 +847,32 @@ class FirebaseOut(BaseModel):
 
 class ConfigOut(BaseModel):
     firebase: FirebaseOut
+
+
+class _Camel(BaseModel):
+    """A public route's model, camelCase on the wire as the Writ route planner reads it."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class WritItemOut(_Camel):
+    listed: bool  # the newest scan or snapshot had it
+    seen_at: str | None  # ISO 8601 UTC; None: no price row
+    levels: list[tuple[int, int]]  # (unit price, units), cheapest first, at most writprices.MAX_LEVELS
+    tail: bool  # the last level pools dearer listings
+    vendor: int | None  # what a spawned vendor charges a unit; None: no vendor sells it
+
+
+class WritPricesOut(_Camel):
+    format: int
+    game_version: str
+    realm: str  # the fixed realm's key
+    realm_label: str
+    faction: str
+    blizzard_house: int | None  # Blizzard's auction house id, if mapped (versions.BLIZZARD_HOUSES)
+    data_at: str  # the house's newest accepted scan or snapshot
+    sources: list[str]  # of the prices served: blizzard_api ("Auction data from Blizzard Entertainment")
+    items: dict[str, WritItemOut]
 
 
 class Me(BaseModel):
@@ -3217,6 +3247,53 @@ def delete_me(request: Request, user: CurrentUser) -> None:
             raise HTTPException(502, f"Could not delete the sign-in account: {e}") from e
 
 
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@router.get("/public/writ-prices")
+def get_writ_prices(
+    request: Request,
+    game_version: Annotated[str, Query(description="forever")] = "",
+    realm: Annotated[str, Query(description="a fixed open realm's key: americas-normal, ...")] = "",
+    faction: Annotated[str, Query(description="Alliance or Horde")] = "",
+) -> WritPricesOut:
+    """Public, no sign-in: what a fixed realm and faction's auction house lists of the Craftsman's Writs
+    and the items their orders can mean (`writprices`), for the guild's Writ route planner. 400 for a
+    version, realm or faction that isn't one, 404 before the house has prices. Cached for
+    `WRIT_PRICES_MAX_AGE` s and open to `WRIT_PRICES_ORIGINS` (the middleware)."""
+    state = _states(request).get(game_version)
+    if state is None:
+        raise HTTPException(400, f"Unknown game version {game_version!r}.")
+    try:
+        with _connect(state) as conn:
+            found = writprices.writ_prices(conn, state.version, realm, faction)
+    except writprices.NoPrices as e:
+        raise HTTPException(404, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return WritPricesOut(
+        format=writprices.FORMAT,
+        game_version=state.key,
+        realm=found.realm.key,
+        realm_label=found.realm.label,
+        faction=found.faction,
+        blizzard_house=found.blizzard_house,
+        data_at=_iso(found.data_at),
+        sources=list(found.sources),
+        items={
+            str(i): WritItemOut(
+                listed=it.listed,
+                seen_at=None if it.seen_at is None else _iso(it.seen_at),
+                levels=list(it.levels),
+                tail=it.tail,
+                vendor=it.vendor,
+            )
+            for i, it in found.items.items()
+        },
+    )
+
+
 @router.get("/versions")
 def get_versions(request: Request) -> list[VersionOut]:
     """The game versions served, each with the build its data comes from."""
@@ -3239,6 +3316,20 @@ def get_versions(request: Request) -> list[VersionOut]:
             )
         )
     return out
+
+
+WRIT_PRICES_PATH = "/api/public/writ-prices"
+# The guild's Writ route planner (Firebase project kiba-elp) and its Vite dev and preview servers: the only
+# origins any route answers cross-origin, and only on WRIT_PRICES_PATH (GET, no credentials)
+WRIT_PRICES_ORIGINS = frozenset(
+    {
+        "https://kiba-elp.web.app",
+        "https://kiba-elp.firebaseapp.com",
+        "http://localhost:5173",
+        "http://localhost:4173",
+    }
+)
+WRIT_PRICES_MAX_AGE = 300  # seconds browsers and Hosting's CDN keep a writ prices answer
 
 
 class _SpaFiles(StaticFiles):
@@ -3299,14 +3390,31 @@ def create_app(
     ) -> Response:
         if not request.url.path.startswith("/api/"):
             return await call_next(request)
+        public = request.url.path == WRIT_PRICES_PATH
+        origin = request.headers.get("Origin")
+        cors = public and origin in WRIT_PRICES_ORIGINS
         peer = request.client.host if request.client else None
         retry = per_ip.hit(ratelimit.client_ip(request.headers, peer))
         if retry is not None:
             e = _too_many(retry)
             response: Response = JSONResponse({"detail": e.detail}, 429, headers=e.headers)
+        elif public and request.method == "OPTIONS":  # a CORS preflight
+            response = Response(status_code=204 if cors else 403)
+            if cors:
+                response.headers["Access-Control-Allow-Methods"] = "GET"
+                response.headers["Access-Control-Max-Age"] = "86400"
         else:
             response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
+        # only an answer for one of the planner's origins is cached: should Hosting's CDN key on the URL
+        # alone, ignoring Vary, a copy without the allow-origin header must never be what it keeps
+        cached = cors and request.method == "GET" and response.status_code == 200
+        response.headers["Cache-Control"] = (
+            f"public, max-age={WRIT_PRICES_MAX_AGE}, s-maxage={WRIT_PRICES_MAX_AGE}" if cached else "no-store"
+        )
+        if public:
+            response.headers["Vary"] = "Origin"
+            if cors:
+                response.headers["Access-Control-Allow-Origin"] = str(origin)
         return response
 
     app.state.wow = {

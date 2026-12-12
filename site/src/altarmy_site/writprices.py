@@ -1,0 +1,227 @@
+"""The public writ prices: what a fixed realm's auction house lists of the Craftsman's Writs and the items
+their orders can mean, for the guild's Writ route planner (`GET /api/public/writ-prices`).
+
+The items served are the writs themselves (items named "Craftsman's Writ: <item>") and every item a writ's
+order can mean (`writ_targets`): each tradable item carrying the wanted item's name, and each item a craft
+recipe makes under it, names compared as the addon's generate-writs.py compares them (letters and digits
+only, else the one crafted name within `MAX_DISTANCE` edits: the game misnames a few, "Elixir of Ogre's
+Strength"). Nothing else is ever served. Their ladders are the counted ones plans buy
+from (`prices.counted`), at most `MAX_LEVELS` levels; their vendor prices are what the engine pays a
+spawned vendor (`store.load_market`'s: DB2's BuyPrice over VendorStackCount, rounded up, where
+vendor_items says a vendor sells it). The set of items is worked out once per game data load.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import Connection, func, select
+
+from . import book, db, prices, schema, turnins, versions
+from .versions import GameVersion
+
+FORMAT = 1
+MAX_LEVELS = 13  # levels served per item (a stored ladder's 12 and its tail); any more pooled into the last
+
+
+@dataclass(frozen=True)
+class WritItem:
+    listed: bool
+    seen_at: datetime | None
+    levels: tuple[tuple[int, int], ...]  # (unit price, units), cheapest first
+    tail: bool  # the last level pools dearer listings
+    vendor: int | None  # what a vendor charges a unit, where a spawned vendor sells it
+
+
+@dataclass(frozen=True)
+class WritPrices:
+    realm: versions.RealmSpec
+    faction: str
+    blizzard_house: int | None
+    data_at: datetime
+    sources: tuple[str, ...]  # of the prices served, the Blizzard feed first
+    items: dict[int, WritItem]
+
+
+class NoPrices(LookupError):
+    """The house has no accepted scan or snapshot yet."""
+
+
+def fixed_realm(version: GameVersion, realm_key: str, faction: str) -> versions.RealmSpec:
+    """The open fixed realm keyed `realm_key`, with `faction` one of its houses'; ValueError otherwise."""
+    spec = next((r for r in version.realms if r.key == realm_key), None)
+    if spec is None or not spec.open:
+        raise ValueError(f"{realm_key!r} is not an open realm of {version.label}.")
+    if faction not in versions.FACTIONS:
+        raise ValueError(f"The faction must be one of {', '.join(versions.FACTIONS)}.")
+    return spec
+
+
+def writ_prices(conn: Connection, version: GameVersion, realm_key: str, faction: str) -> WritPrices:
+    """What the realm and faction's auction house lists of the writ items. ValueError for a realm or
+    faction that isn't one; NoPrices when the house has no prices yet."""
+    spec = fixed_realm(version, realm_key, faction)
+    ah = prices.find_auction_house(conn, version.key, spec.name, faction)
+    snap = schema.price_snapshots
+    data_at = (
+        None
+        if ah is None
+        else conn.execute(
+            select(func.max(snap.c.scanned_at)).where(
+                snap.c.auction_house_id == ah, snap.c.status == "accepted"
+            )
+        ).scalar_one_or_none()
+    )
+    if ah is None or data_at is None:
+        raise NoPrices(f"{spec.label} {faction} has no prices yet.")
+    wanted = writ_items(conn, version.key)
+    vendor = vendor_prices(conn, version.key, wanted)
+    items = {i: WritItem(False, None, (), False, vendor.get(i)) for i in sorted(wanted)}
+    sources: set[str] = set()
+    pc = schema.price_current
+    rows = conn.execute(
+        select(
+            pc.c.item_id,
+            pc.c.price,
+            pc.c.quantity,
+            pc.c.seen_at,
+            pc.c.ladder,
+            pc.c.listed,
+            pc.c.median_7d,
+            pc.c.scans_7d,
+            snap.c.source,
+        )
+        .join(snap, snap.c.id == pc.c.snapshot_id)
+        .where(pc.c.auction_house_id == ah, pc.c.item_id.in_(sorted(wanted)))
+        .order_by(pc.c.item_id)
+    )
+    for r in rows:
+        sources.add(r.source)
+        if r.ladder is None:  # a hand-set price: one level, of the units it says (else one)
+            listed, ladder = True, (book.Level(int(r.price), r.quantity or 1, 1),)
+        else:
+            listed = bool(r.listed)
+            ladder = prices.counted(book.decode(r.ladder), r.median_7d, r.scans_7d) if listed else ()
+        levels, tail = _served(ladder)
+        items[r.item_id] = WritItem(listed, db.utc(r.seen_at), levels, tail, vendor.get(r.item_id))
+    return WritPrices(
+        spec,
+        faction,
+        dict(spec.blizzard_houses).get(faction),
+        db.utc(data_at),
+        tuple(sorted(sources, key=lambda s: (s != prices.BLIZZARD, s))),
+        items,
+    )
+
+
+def _served(ladder: book.Ladder) -> tuple[tuple[tuple[int, int], ...], bool]:
+    """(levels, tail): at most MAX_LEVELS, the rest pooled into the last at its price, as a tail does."""
+    if len(ladder) > MAX_LEVELS:
+        kept, rest = ladder[: MAX_LEVELS - 1], ladder[MAX_LEVELS - 1 :]
+        return (*((lv.price, lv.quantity) for lv in kept), (rest[0].price, book.quantity(rest))), True
+    return tuple((lv.price, lv.quantity) for lv in ladder), bool(ladder) and ladder[-1].tail
+
+
+def vendor_prices(conn: Connection, game_version: str, item_ids: frozenset[int]) -> dict[int, int]:
+    """{item id: what a spawned vendor charges a unit} of those vendors sell, as the engine prices them."""
+    i, v = schema.items, schema.vendor_items
+    sold = select(v.c.item_id).where(v.c.game_version == game_version, v.c.item_id == i.c.id).exists()
+    rows = conn.execute(
+        select(i.c.id, i.c.buy_price, i.c.buy_count).where(
+            i.c.game_version == game_version, i.c.buy_price > 0, i.c.id.in_(sorted(item_ids)), sold
+        )
+    )
+    return {r.id: -(-r.buy_price // max(1, r.buy_count)) for r in rows}
+
+
+MAX_DISTANCE = 2  # edits between a writ's name and the crafted item it means (the addon's generate-writs.py)
+
+_cache: dict[tuple[str, str | None, int], dict[int, frozenset[int]]] = {}
+_lock = threading.Lock()
+
+
+def writ_items(conn: Connection, game_version: str) -> frozenset[int]:
+    """Every writ item and every item a writ's order can mean, for the version's loaded game data."""
+    targets = writ_targets(conn, game_version)
+    return frozenset(targets).union(*targets.values())
+
+
+def writ_targets(conn: Connection, game_version: str) -> dict[int, frozenset[int]]:
+    """{writ item: the items its order can mean}, worked out once per game data load."""
+    build, loads = db.get_loaded(conn, game_version)
+    key = (game_version, build, loads)
+    with _lock:
+        found = _cache.get(key)
+    if found is None:
+        found = _read(conn, game_version)
+        with _lock:
+            _cache.clear()  # one load per version is ever current
+            _cache[key] = found
+    return found
+
+
+def _normal(name: str) -> str:
+    """A name as the addon's generate-writs.py compares it: lower case, letters and digits only."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _distance(a: str, b: str) -> int:
+    """Levenshtein's edit distance."""
+    if len(a) < len(b):
+        a, b = b, a
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def _meant(wanted: str, crafted: set[str]) -> str:
+    """The (normalized) name a writ for `wanted` means: its own, punctuation and spaces aside, else the one
+    crafted name nearest it within MAX_DISTANCE edits (as generate-writs.py's match_candidates; a tie means
+    none here, where the generator stops)."""
+    target = _normal(wanted)
+    if target in crafted:
+        return target
+    near: dict[int, set[str]] = {}
+    for name in crafted:
+        d = _distance(target, name)
+        if d <= MAX_DISTANCE:
+            near.setdefault(d, set()).add(name)
+    if not near:
+        return target  # perhaps a tradable item no recipe makes
+    names = near[min(near)]
+    return next(iter(names)) if len(names) == 1 else target
+
+
+def _read(conn: Connection, game_version: str) -> dict[int, frozenset[int]]:
+    items = schema.items
+    rows = conn.execute(
+        select(items.c.id, items.c.name, items.c.bonding).where(items.c.game_version == game_version)
+    ).all()
+    writs = {r.id: r.name[len(turnins.WRIT) :] for r in rows if r.name.startswith(turnins.WRIT)}
+    by_name: dict[str, set[int]] = {}
+    for r in rows:
+        if r.id not in writs and r.bonding not in (1, 4):  # not BoP or a quest item
+            by_name.setdefault(_normal(r.name), set()).add(r.id)
+    recipes = schema.recipes
+    crafted: dict[str, set[int]] = {}  # what craft recipes make, tradable or not, by name
+    for m in conn.execute(
+        select(items.c.id, items.c.name)
+        .join(
+            recipes,
+            (recipes.c.game_version == items.c.game_version) & (recipes.c.output_item_id == items.c.id),
+        )
+        .where(items.c.game_version == game_version)
+    ):
+        crafted.setdefault(_normal(m.name), set()).add(m.id)
+    out = {}
+    for writ, wanted in writs.items():
+        meant = _meant(wanted, set(crafted))
+        out[writ] = frozenset(by_name.get(meant, set()) | crafted.get(meant, set()))
+    return out
