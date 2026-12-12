@@ -100,6 +100,7 @@ def writ_prices(conn: Connection, version: GameVersion, realm_key: str, faction:
     )
     for r in rows:
         sources.add(r.source)
+        ladder: tuple[book.Level, ...]
         if r.ladder is None:  # a hand-set price: one level, of the units it says (else one)
             listed, ladder = True, (book.Level(int(r.price), r.quantity or 1, 1),)
         else:
