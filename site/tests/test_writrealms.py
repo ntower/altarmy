@@ -15,7 +15,7 @@ from .test_api import make_client
 
 URL = "/api/public/writ-realms"
 PARAMS = {"game_version": FOREVER}
-PLANNER = "https://kiba-elp.web.app"
+PLANNER = "https://writ-route.web.app"
 
 
 @pytest.fixture

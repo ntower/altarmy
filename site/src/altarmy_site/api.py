@@ -3377,10 +3377,13 @@ WRIT_PRICES_PATH = "/api/public/writ-prices"
 WRIT_REALMS_PATH = "/api/public/writ-realms"
 # the public routes: no sign-in, cached for the planner's origins and open to them (the middleware)
 PUBLIC_PATHS = frozenset({WRIT_PRICES_PATH, WRIT_REALMS_PATH})
-# The guild's Writ route planner (Firebase project kiba-elp) and its Vite dev and preview servers: the only
-# origins any route answers cross-origin, and only on PUBLIC_PATHS (GET, no credentials)
+# The guild's Writ route planner (Firebase project writ-route, formerly kiba-elp) and its Vite dev
+# and preview servers: the only origins any route answers cross-origin, and only on PUBLIC_PATHS (GET, no
+# credentials)
 WRIT_PRICES_ORIGINS = frozenset(
     {
+        "https://writ-route.web.app",
+        "https://writ-route.firebaseapp.com",
         "https://kiba-elp.web.app",
         "https://kiba-elp.firebaseapp.com",
         "http://localhost:5173",

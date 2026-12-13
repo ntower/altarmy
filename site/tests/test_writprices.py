@@ -18,7 +18,7 @@ WRIT = 264011  # Craftsman's Writ: Green Robe
 ROBE, OTHER_ROBE, BOUND_ROBE = 3, 50, 51  # the crafted robe, another tradable one, a soulbound one
 PARAMS = {"game_version": FOREVER, "realm": "americas-normal", "faction": "Horde"}
 URL = "/api/public/writ-prices"
-PLANNER = "https://kiba-elp.web.app"
+PLANNER = "https://writ-route.web.app"
 
 
 @pytest.fixture
