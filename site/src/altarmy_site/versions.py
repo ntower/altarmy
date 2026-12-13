@@ -58,6 +58,16 @@ class RealmSpec:
     blizzard_houses: tuple[tuple[str, int], ...] = ()
 
     @property
+    def writ_houses(self) -> dict[str, int]:
+        """Blizzard's house by faction, as the writ prices read them (`WRIT_HOUSES`); none without an API."""
+        return dict(WRIT_HOUSES.get(self.ruleset, ())) if self.api_region else {}
+
+    @property
+    def houses_confirmed(self) -> bool:
+        """Whether its houses are known to be its own, not just inferred (`CONFIRMED_HOUSES`)."""
+        return (self.region, self.ruleset) in CONFIRMED_HOUSES
+
+    @property
     def api_region(self) -> str:
         """The Battle.net API region its houses are served from ("us"), or "" for none."""
         return API_REGIONS.get(self.region, "")
@@ -91,7 +101,8 @@ RULESETS = (
 
 
 # The Battle.net API region (`dynamic-forever-<region>`) each `REGIONS` key's houses are served from
-API_REGIONS = {"americas": "us", "europe": "eu"}
+# (Korea and Taiwan are regions of the writ feed's alone: `WRIT_REALMS`)
+API_REGIONS = {"americas": "us", "europe": "eu", "korea": "kr", "taiwan": "tw"}
 # Which of Blizzard's Forever auction houses is which realm's, by (region, ruleset): (faction, house id).
 # The API numbers a region's houses 110-125 in Alliance/Horde/Blackwater triples and lists all of them
 # under every ruleset, never saying whose they are. Americas Normal is 111/114 (outof.games lists them),
@@ -102,6 +113,23 @@ BLIZZARD_HOUSES: dict[tuple[str, str], tuple[tuple[str, int], ...]] = {
     ("americas", "normal"): (("Alliance", 111), ("Horde", 114), ("Neutral", 117)),
     ("americas", "pvp"): (("Alliance", 110), ("Horde", 113), ("Neutral", 116)),
 }
+# Which houses are whose for the writ feed (`writfeed`), which keeps every other house's writ items alone, by
+# ruleset. Blizzard numbers the houses alike in every region, but never says whose they are: these ids are
+# what umbralmarket.com's house list says ("confirmed": false, read 2026-12-13), the same for us and eu, and
+# agree with BLIZZARD_HOUSES; that kr and tw number theirs so too is a guess. 112/115/118 were empty. A
+# wrong row only mislabels: the feed stores and archives by region and house id, so fixing it here is enough.
+WRIT_HOUSES: dict[str, tuple[tuple[str, int], ...]] = {
+    "normal": (("Alliance", 111), ("Horde", 114)),
+    "pvp": (("Alliance", 110), ("Horde", 113)),
+    "rp": (("Alliance", 119), ("Horde", 120)),
+    "rppvp": (("Alliance", 123), ("Horde", 124)),
+}
+# The neutral (Blackwater) houses, which the writ feed passes over
+NEUTRAL_HOUSES = frozenset({116, 117, 118, 121, 125})
+# The (region, ruleset)s whose houses something better than inference says: outof.games lists Americas
+# Normal's, and an Alt Army scan agreed. Add one here once `altarmy-site feed-match` has matched it with a
+# fresh scan.
+CONFIRMED_HOUSES = frozenset({("americas", "normal")})
 
 
 def regional_realms() -> tuple[RealmSpec, ...]:
@@ -119,6 +147,17 @@ def regional_realms() -> tuple[RealmSpec, ...]:
         for region, rlabel, _ in REGIONS
         for ruleset, slabel, _, is_open in RULESETS
     )
+
+
+# Realms only the writ prices offer (`writprices`), no fixed realms of the site's: Blizzard's API serves Korea
+# and Taiwan apart, where the site has one Asia, and lists only these two rulesets there
+WRIT_REALMS = tuple(
+    RealmSpec(
+        f"{region}-{ruleset}", f"{rlabel} {slabel}", f"{rlabel} {slabel}", region=region, ruleset=ruleset
+    )
+    for region, rlabel in (("korea", "Korea"), ("taiwan", "Taiwan"))
+    for ruleset, slabel in (("normal", "Normal"), ("pvp", "PvP"))
+)
 
 
 FACTIONS = ("Alliance", "Horde")  # each fixed realm's auction houses; the neutral one is left out

@@ -79,12 +79,13 @@ def test_realms_with_recent_prices_are_offered_in_the_versions_order(
     assert first["factions"]["Alliance"] == {
         "dataAt": newest.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "blizzardHouse": 111,
+        "houseConfirmed": True,
     }
     assert first["factions"]["Horde"]["blizzardHouse"] == 114
     pvp, europe = body["realms"][1], body["realms"][2]
     assert pvp["factions"]["Alliance"] is None and pvp["factions"]["Horde"]["blizzardHouse"] == 113
     assert europe["factions"]["Horde"] is None
-    assert europe["factions"]["Alliance"]["blizzardHouse"] is None  # not mapped yet
+    assert europe["factions"]["Alliance"]["blizzardHouse"] == 111  # numbered as the Americas'
 
 
 def test_stale_and_quarantined_prices_offer_nothing(public: TestClient, conn: Connection) -> None:

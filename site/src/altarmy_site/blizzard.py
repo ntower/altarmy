@@ -29,6 +29,8 @@ from email.utils import format_datetime, parsedate_to_datetime
 
 RULESET = 1  # any ruleset the index lists serves every house of the region
 TIMEOUT = 120.0  # seconds per request: a house's listings are about 10 MB
+# where a region's token comes from; the rest (kr, tw) use the one for every region, as a token works in any
+TOKEN_HOSTS = {"us": "us.battle.net", "eu": "eu.battle.net"}
 TOKEN_SLACK = 60  # seconds before a token's expiry it is fetched again
 
 
@@ -129,7 +131,7 @@ class Client:
             auth = base64.b64encode(f"{self._client_id}:{self._secret}".encode()).decode()
             resp = self._transport(
                 urllib.request.Request(
-                    f"https://{self.region}.battle.net/oauth/token",
+                    f"https://{TOKEN_HOSTS.get(self.region, 'oauth.battle.net')}/oauth/token",
                     data=b"grant_type=client_credentials",
                     headers={
                         "Authorization": f"Basic {auth}",

@@ -9,6 +9,9 @@ Strength"). Nothing else is ever served. Their ladders are the counted ones plan
 from (`prices.counted`), at most `MAX_LEVELS` levels; their vendor prices are what the engine pays a
 spawned vendor (`store.load_market`'s: DB2's BuyPrice over VendorStackCount, rounded up, where
 vendor_items says a vendor sells it). The set of items is worked out once per game data load.
+
+Prices come from the house's price store (`price_current`: the houses fed in full, and players' scans) and
+from the writ feed's row of its Blizzard house (`writfeed`, every other one); the newer wins, item by item.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import Connection, func, select
 
-from . import book, db, prices, schema, turnins, versions
+from . import book, db, prices, schema, turnins, versions, writfeed
 from .versions import GameVersion
 
 FORMAT = 1
@@ -43,7 +46,8 @@ class WritPrices:
     realm: versions.RealmSpec
     faction: str
     blizzard_house: int | None
-    data_at: datetime
+    house_confirmed: bool  # whether that house is known to be the realm's, not just inferred
+    data_at: datetime  # when the auctions served were gathered, the newest
     sources: tuple[str, ...]  # of the prices served, the Blizzard feed first
     items: dict[int, WritItem]
 
@@ -54,8 +58,9 @@ class NoPrices(LookupError):
 
 @dataclass(frozen=True)
 class RealmHouse:
-    data_at: datetime  # the house's newest accepted scan or snapshot, of any source
+    data_at: datetime  # when the auctions were last gathered, by scan, snapshot or writ feed
     blizzard_house: int | None  # Blizzard's auction house id, if mapped
+    house_confirmed: bool  # whether that house is known to be the realm's, not just inferred
 
 
 @dataclass(frozen=True)
@@ -65,12 +70,13 @@ class WritRealm:
 
 
 def writ_realms(conn: Connection, version: GameVersion, now: datetime | None = None) -> list[WritRealm]:
-    """The open fixed realms with prices to serve, in the version's order: each whose Alliance or Horde house
-    has an accepted scan or snapshot of any source within `REALM_DATA_DAYS`; a faction without one is None.
-    Never the neutral house. ValueError for a version without fixed realms."""
+    """The open realms with prices to serve (the version's fixed ones, then `versions.WRIT_REALMS`), in order:
+    each whose Alliance or Horde house has a full scan or snapshot within `REALM_DATA_DAYS`, in the price
+    store or the writ feed; a faction without one is None. Never the neutral house. ValueError for a version
+    without fixed realms."""
     if not version.realms:
         raise ValueError(f"{version.label} has no fixed realms.")
-    specs = [r for r in version.realms if r.open]
+    specs = [r for r in offered(version) if r.open]
     if not specs:
         return []
     since = (now or db.utcnow()) - timedelta(days=REALM_DATA_DAYS)
@@ -83,27 +89,36 @@ def writ_realms(conn: Connection, version: GameVersion, now: datetime | None = N
             ah.c.realm.in_([r.name for r in specs]),
             ah.c.faction.in_(versions.FACTIONS),
             snap.c.status == "accepted",
+            snap.c.source.in_(prices.SCANNED),
             snap.c.scanned_at >= since,
         )
         .group_by(ah.c.realm, ah.c.faction)
         .order_by(ah.c.realm, ah.c.faction)
     )
     newest = {(r.realm, r.faction): db.utc(r.data_at) for r in rows}
+    fed = {house: t for house, t in writfeed.times(conn, version.key).items() if t >= since}
     out = []
     for spec in specs:
-        houses = dict(spec.blizzard_houses)
-        factions = {
-            f: None if (spec.name, f) not in newest else RealmHouse(newest[spec.name, f], houses.get(f))
-            for f in versions.FACTIONS
-        }
+        houses = spec.writ_houses
+        factions: dict[str, RealmHouse | None] = {}
+        for f in versions.FACTIONS:
+            house = houses.get(f)
+            at = [newest.get((spec.name, f)), None if house is None else fed.get((spec.api_region, house))]
+            gathered = max((t for t in at if t is not None), default=None)
+            factions[f] = None if gathered is None else RealmHouse(gathered, house, spec.houses_confirmed)
         if any(factions.values()):
             out.append(WritRealm(spec, factions))
     return out
 
 
+def offered(version: GameVersion) -> tuple[versions.RealmSpec, ...]:
+    """The realms whose writ prices may be asked for: the fixed ones, and the writ feed's own."""
+    return (*version.realms, *versions.WRIT_REALMS) if version.realms else ()
+
+
 def fixed_realm(version: GameVersion, realm_key: str, faction: str) -> versions.RealmSpec:
-    """The open fixed realm keyed `realm_key`, with `faction` one of its houses'; ValueError otherwise."""
-    spec = next((r for r in version.realms if r.key == realm_key), None)
+    """The open realm (`offered`) keyed `realm_key`, if `faction` is one of its houses'; else ValueError."""
+    spec = next((r for r in offered(version) if r.key == realm_key), None)
     if spec is None or not spec.open:
         raise ValueError(f"{realm_key!r} is not an open realm of {version.label}.")
     if faction not in versions.FACTIONS:
@@ -116,23 +131,19 @@ def writ_prices(conn: Connection, version: GameVersion, realm_key: str, faction:
     faction that isn't one; NoPrices when the house has no prices yet."""
     spec = fixed_realm(version, realm_key, faction)
     ah = prices.find_auction_house(conn, version.key, spec.name, faction)
-    snap = schema.price_snapshots
-    data_at = (
-        None
-        if ah is None
-        else conn.execute(
-            select(func.max(snap.c.scanned_at)).where(
-                snap.c.auction_house_id == ah, snap.c.status == "accepted"
-            )
-        ).scalar_one_or_none()
-    )
-    if ah is None or data_at is None:
+    house = spec.writ_houses.get(faction)
+    fed = None if house is None else writfeed.load(conn, version.key, spec.api_region, house)
+    scan_at = None if ah is None else _gathered(conn, ah, prices.SCANNED)
+    data_at = max((t for t in (scan_at, None if fed is None else fed.t) if t is not None), default=None)
+    if data_at is None and ah is not None:
+        data_at = _gathered(conn, ah)  # prices set by hand alone
+    if data_at is None:
         raise NoPrices(f"{spec.label} {faction} has no prices yet.")
     wanted = writ_items(conn, version.key)
     vendor = vendor_prices(conn, version.key, wanted)
     items = {i: WritItem(False, None, (), False, vendor.get(i)) for i in sorted(wanted)}
-    sources: set[str] = set()
-    pc = schema.price_current
+    stored: dict[int, str] = {}  # each priced item's source
+    pc, snap = schema.price_current, schema.price_snapshots
     rows = conn.execute(
         select(
             pc.c.item_id,
@@ -150,7 +161,6 @@ def writ_prices(conn: Connection, version: GameVersion, realm_key: str, faction:
         .order_by(pc.c.item_id)
     )
     for r in rows:
-        sources.add(r.source)
         ladder: tuple[book.Level, ...]
         if r.ladder is None:  # a hand-set price: one level, of the units it says (else one)
             listed, ladder = True, (book.Level(int(r.price), r.quantity or 1, 1),)
@@ -159,14 +169,41 @@ def writ_prices(conn: Connection, version: GameVersion, realm_key: str, faction:
             ladder = prices.counted(book.decode(r.ladder), r.median_7d, r.scans_7d) if listed else ()
         levels, tail = _served(ladder)
         items[r.item_id] = WritItem(listed, db.utc(r.seen_at), levels, tail, vendor.get(r.item_id))
+        stored[r.item_id] = r.source
+    if fed is not None:  # like a scan a whole house: an item either lacks was unlisted then
+        for i, had in items.items():
+            priced_at = had.seen_at or scan_at
+            if priced_at is not None and priced_at >= fed.t:
+                continue
+            on_sale = fed.ladders.get(i)
+            levels, tail = _served(prices.counted(on_sale, None, None) if on_sale else ())
+            items[i] = WritItem(bool(on_sale), fed.t, levels, tail, had.vendor)
+            stored[i] = prices.BLIZZARD
+    sources = set(stored.values())
     return WritPrices(
         spec,
         faction,
-        dict(spec.blizzard_houses).get(faction),
-        db.utc(data_at),
+        house,
+        spec.houses_confirmed,
+        data_at,
         tuple(sorted(sources, key=lambda s: (s != prices.BLIZZARD, s))),
         items,
     )
+
+
+def _gathered(
+    conn: Connection, auction_house_id: int, sources: tuple[str, ...] | None = None
+) -> datetime | None:
+    """When the house's newest accepted snapshot of `sources` (any by default) was taken; None without one.
+    `prices.SCANNED` are the ones of the whole house: a price set by hand says nothing of the rest."""
+    snap = schema.price_snapshots
+    newest = select(func.max(snap.c.scanned_at)).where(
+        snap.c.auction_house_id == auction_house_id, snap.c.status == "accepted"
+    )
+    if sources is not None:
+        newest = newest.where(snap.c.source.in_(sources))
+    at = conn.execute(newest).scalar_one_or_none()
+    return None if at is None else db.utc(at)
 
 
 def _served(ladder: book.Ladder) -> tuple[tuple[tuple[int, int], ...], bool]:

@@ -297,6 +297,12 @@ long-term price archive's bucket (`deploy/setup.sh archive prod|staging`, before
 job writes to it), and alerts to Discord (below). Every
 command passes `--project alt-army-prod --billing-project alt-army-prod`, so gcloud's defaults don't matter.
 
+The hourly feed job also collects every other house of every region for the Writ route planner (`writfeed.py`):
+one small row a house in `writ_houses`, and each whole snapshot straight to the bucket, under
+`houses/forever/<region>/<house id>/YYYY/MM/DD/`, one gzipped file an hour of
+`id,item,quantity,unit_price,bid,time_left` lines. Nothing deletes those. Blizzard's API terms allow its data to
+be kept 30 days; a lifecycle rule on the `houses/` (and `auctions/`) prefix would see to that.
+
 The long-term archive: the daily prune job first writes every settled day (32 days old: an upload may carry a
 scan 30 days old) to the environment's bucket (`gs://alt-army-prod-archive/`, staging's
 `gs://alt-army-prod-archive-staging/`) as gzipped JSON lines, `snapshots/`, `price_daily/` and

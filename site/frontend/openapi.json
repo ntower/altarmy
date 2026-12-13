@@ -4754,11 +4754,16 @@
           "dataAt": {
             "title": "Dataat",
             "type": "string"
+          },
+          "houseConfirmed": {
+            "title": "Houseconfirmed",
+            "type": "boolean"
           }
         },
         "required": [
           "dataAt",
-          "blizzardHouse"
+          "blizzardHouse",
+          "houseConfirmed"
         ],
         "title": "WritHouseOut",
         "type": "object"
@@ -4852,6 +4857,10 @@
             "title": "Gameversion",
             "type": "string"
           },
+          "houseConfirmed": {
+            "title": "Houseconfirmed",
+            "type": "boolean"
+          },
           "items": {
             "additionalProperties": {
               "$ref": "#/components/schemas/WritItemOut"
@@ -4882,6 +4891,7 @@
           "realmLabel",
           "faction",
           "blizzardHouse",
+          "houseConfirmed",
           "dataAt",
           "sources",
           "items"

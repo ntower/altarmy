@@ -13,7 +13,7 @@ import argparse
 import getpass
 import os
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -41,6 +41,8 @@ from . import (
     versions,
     watch,
     wowfiles,
+    writfeed,
+    writprices,
 )
 from .versions import GameVersion
 
@@ -220,8 +222,38 @@ def cmd_feed(args: argparse.Namespace) -> None:
         with args.database.begin() as conn:
             versions_moved = _price_versions(conn, moved)
         run.say(_signal(signals.from_env(), versions_moved))
+        _writ_feed(args, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r)), run)
         if all(p.error is not None for p in polled):
             sys.exit(f"Every one of the {len(polled)} auction houses failed.")
+
+
+def _writ_feed(
+    args: argparse.Namespace,
+    version: GameVersion,
+    client_for: Callable[[str], blizzard.Client],
+    run: jobs.Run,
+) -> None:
+    """The rest of the hourly feed: the writ items of every other house (`writfeed.poll`)."""
+    with args.database.begin() as conn:
+        wanted = writprices.writ_items(conn, version.key)
+    if not wanted:
+        run.say(f"No {version.key} writs loaded (ingest first): no writ houses collected.")
+        return
+    sink = archive.sink_for(args.archive) if args.archive else None
+    if sink is None:
+        run.say("No archive given: the writ houses' auctions are not kept.")
+    for p in writfeed.poll(args.database, version, client_for, wanted, sink):
+        where = f"Writs {p.region} house {p.house_id} ({p.name})" if p.house_id else f"Writs {p.region}"
+        if p.items is not None:
+            run.say(f"{where}: {p.items} writ items of {p.auctions} auctions")
+        elif p.held:
+            run.say(f"{where}: {p.auctions} auctions (held back: cut short)")
+        elif p.error is None:
+            run.say(f"{where}: nothing new")
+        if p.error is not None and (p.known or p.items is not None):
+            run.warn(f"{where}: {p.error}", alert=writfeed.FAILED_ALERT, region=p.region, house=p.house_id)
+        elif p.error is not None:  # never served so far (a region without Forever): no news
+            run.say(f"{where}: {p.error}")
 
 
 def cmd_feed_match(args: argparse.Namespace) -> None:
@@ -522,7 +554,14 @@ def main(argv: list[str] | None = None) -> None:
 
     s = sub.add_parser(
         "feed",
-        help="record every mapped auction house from Blizzard's API (needs BLIZZARD_CLIENT_ID, _SECRET)",
+        help="record every mapped auction house from Blizzard's API, and every other one's writ items "
+        "(needs BLIZZARD_CLIENT_ID, _SECRET)",
+    )
+    s.add_argument(
+        "--archive",
+        default=os.environ.get("ARCHIVE_URL"),
+        help="gs://bucket/prefix/ or a folder for the other houses' auctions (default: ARCHIVE_URL; none: "
+        "not kept)",
     )
     s.set_defaults(fn=cmd_feed)
 

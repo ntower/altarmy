@@ -2620,6 +2620,8 @@ export interface components {
             blizzardHouse: number | null;
             /** Dataat */
             dataAt: string;
+            /** Houseconfirmed */
+            houseConfirmed: boolean;
         };
         /** WritItemOut */
         WritItemOut: {
@@ -2649,6 +2651,8 @@ export interface components {
             format: number;
             /** Gameversion */
             gameVersion: string;
+            /** Houseconfirmed */
+            houseConfirmed: boolean;
             /** Items */
             items: {
                 [key: string]: components["schemas"]["WritItemOut"];

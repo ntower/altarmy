@@ -91,6 +91,7 @@ def test_writ_prices_serve_the_writ_items_alone(public: TestClient, writs: Conne
         "realmLabel": "Americas Normal",
         "faction": "Horde",
         "blizzardHouse": 114,
+        "houseConfirmed": True,
         "dataAt": stamp,
         "sources": ["altarmy"],
         "items": {

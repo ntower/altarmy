@@ -672,6 +672,24 @@ auction_state = Table(
     Column("body", LargeBinary, nullable=False),
 )
 
+# The writ feed (`writfeed`): the writ items' ladders in the newest snapshot of each of Blizzard's houses the
+# site doesn't process in full. One row per house, replaced by each snapshot, so it never grows; keyed by
+# Blizzard's own region and house id, since whose a house is may be a guess (`versions.WRIT_HOUSES`).
+writ_houses = Table(
+    "writ_houses",
+    metadata,
+    Column("game_version", String(16), nullable=False),
+    Column("api_region", String(8), nullable=False),  # us, eu, kr, tw
+    Column("house_id", Integer, nullable=False),
+    Column("name", String(64), nullable=False),  # as the API names it: "Horde Auction House"
+    Column(
+        "gathered_at", DateTime(timezone=True), nullable=False
+    ),  # when the auctions were gathered (Last-Modified)
+    Column("auctions", Integer, nullable=False),  # in the whole snapshot, to tell one cut short
+    Column("body", LargeBinary, nullable=False),  # `item:ladder` lines, gzipped (`writfeed.encode`)
+    PrimaryKeyConstraint("game_version", "api_region", "house_id"),
+)
+
 # The auctions that ended between hourly snapshots with a known age, per house, UTC day and item, counted two
 # ways (`snapshots.end_counts`; revision 0037 split them from one table by stack and hours up, which made
 # a row of nearly every auction): what time to sell and sell-through by stack are worked out from. Kept

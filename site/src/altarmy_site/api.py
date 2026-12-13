@@ -857,7 +857,7 @@ class _Camel(BaseModel):
 
 class WritItemOut(_Camel):
     listed: bool  # the newest scan or snapshot had it
-    seen_at: str | None  # ISO 8601 UTC; None: no price row
+    seen_at: str | None  # ISO 8601 UTC: when this item's prices were gathered; None: never priced
     levels: list[tuple[int, int]]  # (unit price, units), cheapest first, at most writprices.MAX_LEVELS
     tail: bool  # the last level pools dearer listings
     vendor: int | None  # what a spawned vendor charges a unit; None: no vendor sells it
@@ -869,21 +869,23 @@ class WritPricesOut(_Camel):
     realm: str  # the fixed realm's key
     realm_label: str
     faction: str
-    blizzard_house: int | None  # Blizzard's auction house id, if mapped (versions.BLIZZARD_HOUSES)
-    data_at: str  # the house's newest accepted scan or snapshot
+    blizzard_house: int | None  # Blizzard's auction house id, if mapped (versions.WRIT_HOUSES)
+    house_confirmed: bool  # False: that house is only inferred to be this realm and faction's
+    data_at: str  # ISO 8601 UTC: when the auctions were gathered, Blizzard's own time for its snapshots
     sources: list[str]  # of the prices served: blizzard_api ("Auction data from Blizzard Entertainment")
     items: dict[str, WritItemOut]
 
 
 class WritHouseOut(_Camel):
-    data_at: str  # ISO 8601 UTC: the house's newest accepted scan or snapshot, of any source
-    blizzard_house: int | None  # Blizzard's auction house id, if mapped (versions.BLIZZARD_HOUSES)
+    data_at: str  # ISO 8601 UTC: when the house's auctions were last gathered
+    blizzard_house: int | None  # Blizzard's auction house id, if mapped (versions.WRIT_HOUSES)
+    house_confirmed: bool  # False: that house is only inferred to be this realm and faction's
 
 
 class WritRealmOut(_Camel):
     key: str  # the fixed realm's key, writ-prices' `realm`
     label: str
-    region: str  # a versions.REGIONS key: americas, europe, asia
+    region: str  # a versions.API_REGIONS key, or asia: americas, europe, korea, taiwan
     ruleset: str  # a versions.RULESETS key: normal, pvp, ...
     factions: dict[str, WritHouseOut | None]  # Alliance and Horde; None: no prices this month
 
@@ -3298,6 +3300,7 @@ def get_writ_prices(
         realm_label=found.realm.label,
         faction=found.faction,
         blizzard_house=found.blizzard_house,
+        house_confirmed=found.house_confirmed,
         data_at=_iso(found.data_at),
         sources=list(found.sources),
         items={
@@ -3340,7 +3343,11 @@ def get_writ_realms(
                 factions={
                     f: None
                     if h is None
-                    else WritHouseOut(data_at=_iso(h.data_at), blizzard_house=h.blizzard_house)
+                    else WritHouseOut(
+                        data_at=_iso(h.data_at),
+                        blizzard_house=h.blizzard_house,
+                        house_confirmed=h.house_confirmed,
+                    )
                     for f, h in r.factions.items()
                 },
             )

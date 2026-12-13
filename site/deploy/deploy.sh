@@ -73,7 +73,7 @@ job "$JOB_PREFIX-prune" prune --archive "gs://$ARCHIVE_BUCKET/"
 # retries: the next hour's run asks again anyway
 if gcloud secrets describe "$BLIZZARD_KEY_SECRET" "${GCLOUD_FLAGS[@]}" >/dev/null 2>&1; then
   JOB_SECRETS="BLIZZARD_CLIENT_ID=$BLIZZARD_ID_SECRET:latest,BLIZZARD_CLIENT_SECRET=$BLIZZARD_KEY_SECRET:latest" \
-    job "$JOB_PREFIX-feed-forever" --game-version forever feed
+    job "$JOB_PREFIX-feed-forever" --game-version forever feed --archive "gs://$ARCHIVE_BUCKET/"
 else
   echo "== $JOB_PREFIX-feed-forever: no $BLIZZARD_KEY_SECRET secret yet (setup.sh blizzard $ENV_NAME), skipped"
 fi
