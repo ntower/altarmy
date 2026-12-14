@@ -114,10 +114,10 @@ BLIZZARD_HOUSES: dict[tuple[str, str], tuple[tuple[str, int], ...]] = {
     ("americas", "pvp"): (("Alliance", 110), ("Horde", 113), ("Neutral", 116)),
 }
 # Which houses are whose for the writ feed (`writfeed`), which keeps every other house's writ items alone, by
-# ruleset. Blizzard numbers the houses alike in every region, but never says whose they are: these ids are
-# what umbralmarket.com's house list says ("confirmed": false, read 2026-12-13), the same for us and eu, and
-# agree with BLIZZARD_HOUSES; that kr and tw number theirs so too is a guess. 112/115/118 were empty. A
-# wrong row only mislabels: the feed stores and archives by region and house id, so fixing it here is enough.
+# ruleset. Blizzard numbers the houses alike in every region, but never says whose they are: the ids are
+# umbralmarket.com's house list's, checked against players' scans (`CONFIRMED_HOUSES`). 112/115/118 were empty
+# (Hardcore's, by auctionhouse.tk.gg). A wrong row only mislabels: the feed stores and archives by region and
+# house id, so fixing it here is enough.
 WRIT_HOUSES: dict[str, tuple[tuple[str, int], ...]] = {
     "normal": (("Alliance", 111), ("Horde", 114)),
     "pvp": (("Alliance", 110), ("Horde", 113)),
@@ -126,10 +126,17 @@ WRIT_HOUSES: dict[str, tuple[tuple[str, int], ...]] = {
 }
 # The neutral (Blackwater) houses, which the writ feed passes over
 NEUTRAL_HOUSES = frozenset({116, 117, 118, 121, 125})
-# The (region, ruleset)s whose houses something better than inference says: outof.games lists Americas
-# Normal's, and an Alt Army scan agreed. Add one here once `altarmy-site feed-match` has matched it with a
-# fresh scan.
-CONFIRMED_HOUSES = frozenset({("americas", "normal")})
+# The (region, ruleset)s whose houses are known, not just inferred from the numbering. On 2026-12-14
+# AHledger's price tables (players' addon scans, labelled by ruleset and faction) were held against every
+# house of their region: how many of a scan's cheapest prices the house lists, to the copper. All 16 of the
+# Americas and Europe fit their own house best, 14 at 56-96% with the next at most 9%; the two scans days old
+# (Americas RP-PvP Horde, Europe RP Alliance) are settled by elimination. Korea PvP's Alliance fit at 95%; the
+# rest of Korea follows from that (two Alliance houses in use) and the numbering. Taiwan had no scans: add it
+# once one, or `altarmy-site feed-match`, has matched it.
+CONFIRMED_HOUSES = frozenset(
+    {(region, ruleset) for region in ("americas", "europe") for ruleset in WRIT_HOUSES}
+    | {("korea", "normal"), ("korea", "pvp")}
+)
 
 
 def regional_realms() -> tuple[RealmSpec, ...]:

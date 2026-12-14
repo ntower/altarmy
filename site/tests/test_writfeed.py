@@ -219,7 +219,7 @@ def test_the_writ_feeds_houses_are_served_with_when_they_were_gathered(
     assert {k: body[k] for k in ("realmLabel", "blizzardHouse", "houseConfirmed", "dataAt", "sources")} == {
         "realmLabel": "Europe RP",
         "blizzardHouse": 120,
-        "houseConfirmed": False,
+        "houseConfirmed": True,
         "dataAt": stamp(T),
         "sources": ["blizzard_api"],
     }
@@ -232,8 +232,21 @@ def test_the_writ_feeds_houses_are_served_with_when_they_were_gathered(
     assert [(r["key"], r["region"]) for r in realms] == [("europe-rp", "europe"), ("korea-normal", "korea")]
     assert realms[0]["factions"] == {
         "Alliance": None,
-        "Horde": {"dataAt": stamp(T), "blizzardHouse": 120, "houseConfirmed": False},
+        "Horde": {"dataAt": stamp(T), "blizzardHouse": 120, "houseConfirmed": True},
     }
+
+
+def test_a_realm_whose_house_is_only_inferred_says_so(public: TestClient, database: db.Database) -> None:
+    poll(database, tw=Region({114: H}, {114: [served(T, auction(1, WRIT, unit=500))]}))
+    assert ask(public, "taiwan-normal").json()["houseConfirmed"] is False
+    realms = public.get("/api/public/writ-realms", params={"game_version": KEY}).json()["realms"]
+    assert [(r["key"], r["factions"]["Horde"]["houseConfirmed"]) for r in realms] == [
+        ("taiwan-normal", False)
+    ]
+    unsure = [
+        r.key for r in writprices.offered(FOREVER) if r.open and r.writ_houses and not r.houses_confirmed
+    ]
+    assert unsure == ["taiwan-normal", "taiwan-pvp"]
 
 
 def test_the_newer_of_a_scan_and_the_writ_feed_wins(
