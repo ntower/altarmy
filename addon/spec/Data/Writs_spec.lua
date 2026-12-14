@@ -20,7 +20,8 @@ describe("Writs", function()
             assert.equals(writ, W.ById[writ.id])
             assert.equals(writ, W.ByQuest[writ.quest])
             assert.equals("Craftsman's Writ: " .. writ.short, writ.name)
-            assert.is_true(writ.count >= 1, writ.name)
+            -- whatever one cast makes: only Crafted Solid Shot's asks for more than one (read in game)
+            assert.equals(writ.id == 264037 and 200 or 1, writ.count, writ.name)
         end
         assert.same({ Journeyman = 45, Expert = 60, Artisan = 45 }, byTier)
         assert.same({ Journeyman = 175, Expert = 225, Artisan = 300 }, W.REP)
@@ -58,7 +59,7 @@ describe("Writs", function()
         assert.equals(1, W.ITEMS[2321].per)
         assert.is_nil(W.ITEMS[4306].vendor) -- Silk Cloth
         assert.is_true(W.ITEMS[18240].bop) -- Ogre Tannin
-        assert.equals(200, W.ById[264037].count) -- Crafted Solid Shot: one cast makes 200
+        assert.equals(200, W.RECIPES[3947].n) -- Crafted Solid Shot
         assert.equals(2, #W.ByOutput[18258]) -- Gordok Ogre Suit: Tailoring and Leatherworking
     end)
 end)

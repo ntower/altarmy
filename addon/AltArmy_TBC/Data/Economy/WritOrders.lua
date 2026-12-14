@@ -1,10 +1,10 @@
 -- AltArmy TBC — what a Craftsman's Writ really asks for, read from the quest log (Economy tab).
--- The game data names the item a writ wants but not how many (Writs.lua assumes one craft's output), so
+-- The game data names the item a writ wants but not how many (Writs.lua has what was read in game), so
 -- whenever a character holds a writ's quest its objective ("Lesser Wizard's Robe: 0/2") is read and kept
 -- account-wide: AltArmyTBC_Data.WritOrders[questID] = { item, count, t }. `item` is the objective's name
 -- resolved among the writ's candidate items (nil when it matches none: the count still counts).
 -- Blizzard's quest APIs are not otherwise used by the addon and differ between clients, so every call is
--- existence-checked and pcall'd; without them nothing is recorded and the view keeps its assumptions.
+-- existence-checked and pcall'd; without them nothing is recorded and the view keeps Writs.lua's counts.
 -- With master debug on (/altarmy debug on) each scan also dumps the raw objectives of the writ quests held
 -- and the tooltip lines of the writs in the character's bags (dev dumps `writOrders` and `writTooltips`),
 -- so the formats can be checked from the SavedVariables file and the parsing tightened.

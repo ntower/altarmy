@@ -92,7 +92,7 @@ class BuildTest(unittest.TestCase):
         db.execute("INSERT INTO items VALUES ('tbc', 2321, 'Fine Thread', 100, 1, 0, 20)")
         db.executemany("INSERT INTO vendor_items VALUES ('forever', ?)", [(2321,), (99,)])
         recipes = [
-            (3850, 3850, "Lesser Wizard's Robe", "Tailoring", 4316, 1, 197, "craft"),
+            (3850, 3850, "Lesser Wizard's Robe", "Tailoring", 4316, 2, 197, "craft"),
             (3839, 3839, "Bolt of Silk Cloth", "Tailoring", 4305, 1, 197, "craft"),
             (3947, 3947, "Crafted Solid Shot", "Engineering", 8069, 200, 202, "craft"),
             (999, 999, "Test Thing", "Test Profession [DNT]", 99, 1, 2777, "craft"),
@@ -129,7 +129,7 @@ class BuildTest(unittest.TestCase):
             {"id": 264037, "quest": 94237, "name": "Craftsman's Writ: Crafted Solid Shot",
              "short": "Crafted Solid Shot", "tier": "Expert", "rep": 225, "items": [8069], "count": 200},
             {"id": 264047, "quest": 94247, "name": "Craftsman's Writ: Lesser Wizard's Robe",
-             "short": "Lesser Wizard's Robe", "tier": "Journeyman", "rep": 175, "items": [4316], "count": 1},
+             "short": "Lesser Wizard's Robe", "tier": "Journeyman", "rep": 175, "items": [4316], "count": 1},  # a craft makes 2
         ], rows)
 
     def test_trees_reach_only_what_the_writs_need(self):
@@ -173,7 +173,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(2, count)
         self.assertIn('W.BUILD = "1.60.1.1"', text)
         self.assertIn(
-            "    [3850] = { out = 4316, n = 1, prof = \"Tailoring\", name = \"Lesser Wizard's Robe\", reagents = {\n"
+            "    [3850] = { out = 4316, n = 2, prof = \"Tailoring\", name = \"Lesser Wizard's Robe\", reagents = {\n"
             "      { item = 2321, count = 2 }, { item = 4305, count = 2 }, { item = 3182, count = 2 },\n    } },",
             text,
         )

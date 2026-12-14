@@ -48,7 +48,7 @@ local function fillCost(priced, totalBy)
 end
 
 --- One writ's row (BuildRows makes one per writ): what the writ itself costs on the auction house
---- (`writPrice`, its cheapest listing), its order (`item`, `count`; `assumed` until the game told us the
+--- (`writPrice`, its cheapest listing), its order (`item`, `count`; `assumed` (Writs.lua's) until the game told us the
 --- order), what buying `count` units costs on the auction house (`buy`, `buyShort`, `buyApprox`) and what
 --- crafting them costs (`craft`, the `plan`, its `steps`, `who` crafts; `canCraft`), the better of the two
 --- (`best`, `bestCost`), `goldBack`: the coin pouch's average (POUCH, by tier), `total`: the writ bought and
