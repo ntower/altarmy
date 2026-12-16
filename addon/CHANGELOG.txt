@@ -1,1 +1,2 @@
-Craftsman's Writs: reputation and gold rewards updated for the December 8, 2026 hotfixes. Journeyman writs give 175 reputation, Expert 225 and Artisan 300. Coin pouches are estimated from their new maximums of 1g, 2g 50s and 6g.
+Recipe data for WoW: Forever build 1.60.1.71427: 7 added, 0 removed, 0 changed.
+Craftsman's Writs updated from the game data.
