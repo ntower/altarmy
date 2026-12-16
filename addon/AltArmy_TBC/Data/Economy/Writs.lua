@@ -12,7 +12,7 @@ if not AltArmy then return end
 AltArmy.Writs = AltArmy.Writs or {}
 local W = AltArmy.Writs
 
-W.BUILD = "1.60.1.71091"
+W.BUILD = "1.60.2.71347"
 W.TIERS = { "Journeyman", "Expert", "Artisan" }
 W.REP = { Journeyman = 175, Expert = 225, Artisan = 300 }
 W.LIST = {
