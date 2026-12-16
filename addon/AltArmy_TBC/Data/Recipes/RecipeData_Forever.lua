@@ -2,7 +2,7 @@
 -- Forever client recipes, false = unknown:
 --   [spellID] = { profession, resultItemID, reqSkill, yellow, gray, source, recipeItemID }
 -- Loads only on its own client; AltArmy.RecipeInfo reads it (see AltArmy_TBC/Data/DESIGN.md).
-local BUILD = "1.60.1.71091"
+local BUILD = "1.60.1.71427"
 local interface = GetBuildInfo and select(4, GetBuildInfo())
 if interface ~= 16001 then return end
 
@@ -2282,6 +2282,12 @@ AltArmy.RecipeData = {
     [1270632] = { "cooking", 263507, false, 80, 85, "trainer", false },
     [1270633] = { "cooking", 263509, 25, 30, 45, false, 263511 },
     [1270635] = { "cooking", 263512, 35, 40, 55, false, 263513 },
+    [1277779] = { "alchemy", 266144, 300, 315, 315, false, 266132 },
+    [1277780] = { "blacksmithing", 266145, 300, 315, 315, false, 266133 },
+    [1277781] = { "enchanting", 266146, 300, 315, 315, false, 266134 },
+    [1277782] = { "engineering", 266147, 300, 315, 315, false, 266135 },
+    [1277783] = { "leatherworking", 266149, 300, 315, 315, false, 266136 },
+    [1277784] = { "tailoring", 266150, 300, 315, 315, false, 266137 },
     [1283400] = { "cooking", 279961, 90, 95, 95, false, 273087 },
     [1286792] = { "engineering", 269900, 190, 190, 205, false, 269901 },
     [1286796] = { "engineering", 269902, 140, 150, 160, false, 269903 },
@@ -2363,6 +2369,7 @@ AltArmy.RecipeData = {
     [1293850] = { "engineering", 274388, 300, 310, 320, false, 274390 },
     [1294014] = { "cooking", 267341, 275, 280, 285, false, 274415 },
     [1294054] = { "enchanting", 0, 295, 295, 300, false, 274424 },
+    [1294289] = { "leatherworking", 274490, 165, 170, 180, false, 274491 },
     [1295805] = { "cooking", 274971, 200, 220, 240, false, 274972 },
     [1295834] = { "cooking", 274976, 185, 200, 230, false, 274977 },
     [1297120] = { "tailoring", 275604, 285, 290, 295, "reputation", 275580 },

@@ -12,7 +12,7 @@ if not AltArmy then return end
 AltArmy.Writs = AltArmy.Writs or {}
 local W = AltArmy.Writs
 
-W.BUILD = "1.60.1.71091"
+W.BUILD = "1.60.1.71427"
 W.TIERS = { "Journeyman", "Expert", "Artisan" }
 W.REP = { Journeyman = 175, Expert = 225, Artisan = 300 }
 W.LIST = {
@@ -796,10 +796,6 @@ W.ITEMS = {
     [22251] = { name = "Cenarion Herb Bag", stack = 1 },
     [217273] = { name = "Golden Scale Gauntlets", stack = 1 },
     [246948] = { name = "Distilled Firewater", stack = 20 },
-    [249399] = { name = "Frilled Lichen", stack = 20 },
-    [249409] = { name = "Cerulean Dye", stack = 20 },
-    [249424] = { name = "Rosecap", stack = 20 },
-    [249430] = { name = "Magenta Dye", stack = 20 },
 }
 
 W.RECIPES = {
@@ -1357,7 +1353,6 @@ W.RECIPES = {
     } },
     [18405] = { out = 14046, n = 1, prof = "Tailoring", name = "Runecloth Bag", reagents = {
       { item = 14048, count = 5 }, { item = 8170, count = 2 }, { item = 14341, count = 1 },
-      { item = 249430, count = 4 }, { item = 249409, count = 2 },
     } },
     [18416] = { out = 14141, n = 1, prof = "Tailoring", name = "Ghostweave Vest", reagents = {
       { item = 14048, count = 6 }, { item = 9210, count = 4 }, { item = 14227, count = 1 },
@@ -1503,12 +1498,6 @@ W.RECIPES = {
     } },
     [1244421] = { out = 246948, n = 1, prof = "Alchemy", name = "Distilled Firewater", reagents = {
       { item = 3819, count = 4 }, { item = 8846, count = 2 }, { item = 3372, count = 1 },
-    } },
-    [1249630] = { out = 249409, n = 1, prof = "Alchemy", name = "Cerulean Dye", reagents = {
-      { item = 249399, count = 2 }, { item = 3371, count = 1 },
-    } },
-    [1249631] = { out = 249430, n = 1, prof = "Alchemy", name = "Magenta Dye", reagents = {
-      { item = 249424, count = 2 }, { item = 3372, count = 1 },
     } },
 }
 

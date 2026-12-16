@@ -1114,7 +1114,7 @@
   "vendor:3562": 69
  },
  "generated": {
-  "source": "vmangos db-sqlite-0b25313",
+  "source": "vmangos db-sqlite-89a0aef",
   "tele": "Darnassus",
   "radius": 550,
   "counts": {
