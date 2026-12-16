@@ -14,7 +14,7 @@ from .addon_fixtures import ADDON_TOC, RECIPE_DATA
 
 def test_get_and_build_versions() -> None:
     assert versions.get("tbc").wago_product == "wow_anniversary"
-    assert versions.get("forever").wago_product == "wow_classic_beta"
+    assert versions.get("forever").wago_product == "wowf"
     with pytest.raises(ValueError, match="forever, tbc"):
         versions.get("retail")
     assert versions.version_of_build("2.5.6.69795") == "tbc"

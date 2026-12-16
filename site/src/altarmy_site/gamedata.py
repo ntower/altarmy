@@ -98,7 +98,7 @@ def parse_latest_build(payload: bytes, product: str) -> str:
 
 
 def latest_build(product: str, get: Fetch = fetch) -> str:
-    """The newest build of a wago.tools product (wow_classic_beta, wow_anniversary)."""
+    """The newest build of a wago.tools product (wowf, wow_anniversary)."""
     return parse_latest_build(get(LATEST_URL), product)
 
 

@@ -332,7 +332,7 @@ VERSIONS: dict[str, GameVersion] = {
     "forever": GameVersion(
         key="forever",
         label="WoW: Forever",
-        wago_product="wow_classic_beta",
+        wago_product="wowf",
         flavor_folders=("_forever_", "_classic_beta_"),
         data_dir=DATA_DIR / "forever",
         interface=16001,

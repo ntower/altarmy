@@ -17,7 +17,7 @@ def test_the_fixture_registers_the_test_user(conn: Connection) -> None:
 def test_game_versions_are_registered_and_hold_the_build(conn: Connection) -> None:
     rows = conn.execute(select(schema.game_versions).order_by(schema.game_versions.c.id)).all()
     assert [(r.id, r.wago_product, r.interface, r.build) for r in rows] == [
-        ("forever", "wow_classic_beta", 16001, None),
+        ("forever", "wowf", 16001, None),
         ("tbc", "wow_anniversary", 20506, None),
     ]
     db.set_build(conn, "tbc", "2.5.6.1")

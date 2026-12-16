@@ -52,7 +52,7 @@ altarmy-site merge                           # recompute daily medians and 7-day
 
 Every command takes `--game-version forever|tbc` (default `forever`) before the command name; it picks the
 game's data in the database, the data files under `data/<version>/` and the wago.tools product
-(`wow_classic_beta` or `wow_anniversary`).
+(`wowf` or `wow_anniversary`).
 
 The database is `DATABASE_URL` (a SQLAlchemy URL such as `postgresql+psycopg://user:pass@host/db`), else
 `data/altarmy.sqlite`; `--db <file>` picks another SQLite file. `serve` and the CLI jobs migrate it

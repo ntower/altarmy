@@ -1,7 +1,7 @@
 """Minimal read-only local CASC reader: extract named files from a WoW install.
 
 Usage: python scripts/extract-casc-files.py <product> <outdir> <path> [<path> ...]
-  product: .build.info Product (wow_classic_beta = WoW Forever, wow_anniversary = TBC Anniversary)
+  product: .build.info Product (wowf = WoW Forever, wow_anniversary = TBC Anniversary)
   paths:   e.g. interface/icons/inv_sidetab_reputation2_c60.blp
 
 Reads the local install only (WOW below); never writes into the game folder. Decodes BLTE

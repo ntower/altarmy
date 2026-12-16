@@ -60,7 +60,7 @@ gamedata = load_gamedata()
 FOREVER_INTERFACE = 16001
 VERSIONS = {
     "tbc": {"label": "TBC", "product": "wow_anniversary", "file": "RecipeData_TBC.lua", "forever": False},
-    "forever": {"label": "Forever", "product": "wow_classic_beta", "file": "RecipeData_Forever.lua",
+    "forever": {"label": "Forever", "product": "wowf", "file": "RecipeData_Forever.lua",
                 "forever": True},
 }
 TABLES = ("SkillLineAbility", "SpellEffect", "SpellReagents", "ItemEffect", "ItemSparse", "SpellName")

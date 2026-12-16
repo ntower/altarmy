@@ -4,7 +4,7 @@ import type { GameVersion } from '../api/client'
 export const GAME_VERSION: GameVersion = 'forever'
 export const GAME_VERSION_LABEL = 'WoW: Forever'
 /** The WoW install's folder holding this game's SavedVariables. */
-export const GAME_FLAVOR = '_classic_beta_'
+export const GAME_FLAVOR = '_forever_'
 
 /** Where WoW keeps a SavedVariables file. */
 export const savedVariablesPath = (name: string) =>

@@ -41,7 +41,7 @@ ROOT = os.path.join(HERE, "..")
 DEFAULT_DB = os.path.join(ROOT, "..", "site", "data", "altarmy.sqlite")
 DEFAULT_OUT = os.path.join(ROOT, "AltArmy_TBC", "Data", "Economy", "Writs.lua")
 PINS = os.path.join(ROOT, "..", "site", "data", "game-data.json")
-PRODUCT = "wow_classic_beta"
+PRODUCT = "wowf"
 
 PREFIX = "Craftsman's Writ: "
 WRIT_COUNT = 150

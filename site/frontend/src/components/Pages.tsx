@@ -62,7 +62,7 @@ const SOURCES: readonly Source[] = [
     title: 'Download the zip',
     copy: (
       <>
-        Unzip it into <Code>_classic_beta_\Interface\AddOns</Code> (Forever) or{' '}
+        Unzip it into <Code>_forever_\Interface\AddOns</Code> (Forever) or{' '}
         <Code>_anniversary_\Interface\AddOns</Code> (Burning Crusade) in your WoW folder. Updates are by hand.
       </>
     ),
