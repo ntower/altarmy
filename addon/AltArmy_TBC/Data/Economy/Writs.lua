@@ -12,7 +12,7 @@ if not AltArmy then return end
 AltArmy.Writs = AltArmy.Writs or {}
 local W = AltArmy.Writs
 
-W.BUILD = "1.60.1.71427"
+W.BUILD = "1.60.1.71542"
 W.TIERS = { "Journeyman", "Expert", "Artisan" }
 W.REP = { Journeyman = 175, Expert = 225, Artisan = 300 }
 W.LIST = {
@@ -1345,7 +1345,7 @@ W.RECIPES = {
       { item = 7068, count = 1 }, { item = 13463, count = 1 }, { item = 8925, count = 1 },
     } },
     [17638] = { out = 13513, n = 1, prof = "Alchemy", name = "Flask of Chromatic Resistance", reagents = {
-      { item = 13467, count = 30 }, { item = 13465, count = 10 }, { item = 13468, count = 1 },
+      { item = 13467, count = 20 }, { item = 13465, count = 6 }, { item = 13468, count = 1 },
       { item = 8925, count = 1 },
     } },
     [18401] = { out = 14048, n = 1, prof = "Tailoring", name = "Bolt of Runecloth", reagents = {
@@ -1497,7 +1497,7 @@ W.RECIPES = {
       { item = 3864, count = 1 },
     } },
     [1244421] = { out = 246948, n = 1, prof = "Alchemy", name = "Distilled Firewater", reagents = {
-      { item = 3819, count = 4 }, { item = 8846, count = 2 }, { item = 3372, count = 1 },
+      { item = 3819, count = 4 }, { item = 8846, count = 1 }, { item = 3372, count = 1 },
     } },
 }
 
