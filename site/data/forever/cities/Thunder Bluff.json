@@ -1096,7 +1096,7 @@
   "vendor:3029": 81
  },
  "generated": {
-  "source": "vmangos db-sqlite-89a0aef",
+  "source": "vmangos db-sqlite-a69907e",
   "tele": "ThunderBluff",
   "radius": 450,
   "counts": {
