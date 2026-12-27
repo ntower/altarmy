@@ -4,9 +4,9 @@ far as the Writ route planner needs it (`writprices`).
 The houses of `versions.BLIZZARD_HOUSES` are processed in full by `feed.poll`, hundreds of MB of database
 each. Every other house takes this way instead, right after it in the same hourly job:
 
-- its whole snapshot goes straight to the archive (`raw_name`: one gzipped file per house and hour, lines of
-  `id,item,quantity,unit_price,bid,time_left`, as `archive.encode_auctions` writes them), never through the
-  database;
+- its whole snapshot goes straight to the archive (`archive.house_snapshot_name`: one gzipped file per house
+  and hour, lines of `id,item,quantity,unit_price,bid,time_left`, as `archive.encode_auctions` writes them),
+  never through the database, as `feed.poll` writes the houses it processes in full;
 - the database keeps the writ items' ladders of the newest snapshot alone, one row per house (`writ_houses`).
 
 Houses are found by asking each region for its list, not from a table of ours, so a new ruleset's are
@@ -17,12 +17,10 @@ house id, since whose a house is may be a guess (`versions.WRIT_HOUSES`).
 from __future__ import annotations
 
 import gzip
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from sqlalchemy import Connection, select
 
@@ -32,7 +30,7 @@ from .versions import NEUTRAL_HOUSES, GameVersion
 REGIONS = ("us", "eu", "kr", "tw")  # the API regions that serve Forever
 KEEP = timedelta(days=30)  # a house not refreshed for this long is dropped
 PARTIAL_HOLD = timedelta(hours=6)  # a snapshot cut short is held back while the one before is this recent
-BUDGET = 20 * 60.0  # seconds: no house is started after this, well inside the job's 30 min timeout
+BUDGET = 20 * 60.0  # seconds: no house is started after this, unless the job gives a deadline of its own
 FAILED_ALERT = "writ-house-failed"  # the `Run.warn` tag of a house (or region) collected before that failed
 
 
@@ -136,19 +134,6 @@ def record(
 
 
 # --- the archive ------------------------------------------------------------------------------------
-def raw_name(game_version: str, region: str, house_id: int, t: int) -> str:
-    """The snapshot's file in the archive."""
-    at = datetime.fromtimestamp(t, UTC)
-    return f"houses/{game_version}/{region}/{house_id}/{at:%Y/%m/%d}/{at:%Y-%m-%dT%H%M%SZ}.csv.gz"
-
-
-def _archive(sink: archive.Sink, name: str, snap: snapshots.Snapshot) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "auctions.csv.gz"
-        path.write_bytes(archive.encode_auctions(snap))
-        sink.put(name, path)
-
-
 # --- the hourly poll --------------------------------------------------------------------------------
 def poll(
     database: db.Database,
@@ -159,11 +144,13 @@ def poll(
     *,
     regions: tuple[str, ...] = REGIONS,
     clock: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
 ) -> list[Polled]:
     """Fetch, archive and record every house of `regions` that `feed.poll` doesn't process, the one longest
-    unseen first, starting none after BUDGET seconds. A house or region that fails is a `Polled.error`; one
-    whose archiving fails is recorded all the same. An empty house never seen before leaves nothing."""
-    started = clock()
+    unseen first, starting none after `deadline` (a `clock` time; default: BUDGET seconds from now). A house
+    or region that fails is a `Polled.error`; one whose archiving fails is recorded all the same. An empty
+    house never seen before leaves nothing."""
+    stop = clock() + BUDGET if deadline is None else deadline
     with database.begin() as conn:
         t = schema.writ_houses
         conn.execute(t.delete().where(t.c.game_version == version.key, t.c.gathered_at < db.utcnow() - KEEP))
@@ -189,7 +176,7 @@ def poll(
     for region, house_id, name in todo:
         since = seen.get((region, house_id))
         known = since is not None
-        if clock() - started > BUDGET:
+        if clock() > stop:
             out.append(Polled(region, house_id, name, error="no time left this hour", known=known))
             continue
         try:
@@ -208,7 +195,9 @@ def poll(
         error = None
         if sink is not None:
             try:
-                _archive(sink, raw_name(version.key, region, house_id, snap.t), snap)
+                archive.put_house_snapshot(
+                    sink, archive.house_snapshot_name(version.key, region, house_id, snap.t), snap
+                )
             except Exception as e:  # whatever the bucket's library raises: the prices are still worth keeping
                 error = f"not archived: {type(e).__name__}: {e}"
         with database.begin() as conn:

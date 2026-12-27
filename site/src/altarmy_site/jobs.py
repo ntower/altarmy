@@ -1,4 +1,4 @@
-"""Runs of the scheduled CLI jobs (ingest, merge, prune) in `job_runs`, for the Admin page.
+"""Runs of the scheduled CLI jobs (ingest, prune, feed; merge by hand) in `job_runs`, for the Admin page.
 
 A job wraps its work in `recording`, which writes a row when it starts and completes it when it ends
 (with what the job said, and whether it succeeded), each in a transaction of its own around the job's.
@@ -8,7 +8,10 @@ Functions taking a `Connection` never commit.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import os
+import sys
+import time
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -19,10 +22,10 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from . import db, schema
 
 # How often each job is scheduled (deploy/setup.sh `scheduler`): a job is late after LATE_FACTOR of it.
-# `schema.JOBS` also names the removed ahledger job, whose old runs stay in `job_runs`.
+# `schema.JOBS` also names the removed ahledger job, whose old runs stay in `job_runs`, and the merge, which
+# the hourly feed job runs (its own job is run by hand alone, so never late).
 CADENCE: dict[str, timedelta] = {
     "ingest": timedelta(days=1),
-    "merge": timedelta(hours=1),
     "prune": timedelta(days=1),
     "feed": timedelta(hours=1),
 }
@@ -73,11 +76,41 @@ class Run:
         print(text)
         self.lines.append(text)
 
+    def log(self, text: str) -> None:
+        """Print `text` to the job's log alone, not its summary (detail such as where the time went)."""
+        print(text)
+
     def warn(self, text: str, *, alert: str, **fields: object) -> None:
         """Say `text` as one JSON line, which Cloud Logging reads as a WARNING entry carrying `alert` (what
         a log-based alert policy matches; deploy/setup.sh `alerts`) and `fields`."""
         print(json.dumps({"severity": "WARNING", "message": text, "alert": alert, **fields}))
         self.lines.append(text)
+
+
+@dataclass
+class Stopwatch:
+    """Seconds spent per named step of a job, added up over every time it ran: what a run says about where
+    its time went (`summary`), so the slow part shows in the job's log."""
+
+    clock: Callable[[], float] = time.monotonic
+    seconds: dict[str, float] = field(default_factory=dict)
+
+    @contextmanager
+    def step(self, name: str) -> Iterator[None]:
+        started = self.clock()
+        try:
+            yield
+        finally:
+            self.seconds[name] = self.seconds.get(name, 0.0) + self.clock() - started
+
+    def add(self, other: Mapping[str, float]) -> None:
+        """Add another stopwatch's seconds to this one's."""
+        for name, s in other.items():
+            self.seconds[name] = self.seconds.get(name, 0.0) + s
+
+    def summary(self) -> str:
+        """`name 1.2s, other 0.3s`, in the order the steps first ran."""
+        return ", ".join(f"{name} {s:.1f}s" for name, s in self.seconds.items())
 
 
 @contextmanager
@@ -92,6 +125,10 @@ def recording(database: db.Database, job: str, game_version: str | None = None) 
     except (OperationalError, ProgrammingError) as e:
         print(f"Not recording this run: {type(e).__name__}")
         run_id = None
+    age = process_age() if os.environ.get("CLOUD_RUN_JOB") else None
+    if age is not None:
+        # the job's log only, not its summary
+        print(f"Started {age:.1f}s after the process did (imports, the database, any migration).")
     try:
         yield run
     except BaseException as e:
@@ -103,6 +140,20 @@ def recording(database: db.Database, job: str, game_version: str | None = None) 
     if run_id is not None:
         with database.begin() as conn:
             finish(conn, run_id, True, "\n".join(run.lines))
+
+
+def process_age() -> float | None:
+    """Seconds since this process started (Linux's /proc, as on Cloud Run); None elsewhere."""
+    if sys.platform == "win32":
+        return None
+    try:
+        with open("/proc/self/stat") as f:
+            fields = f.read().rpartition(")")[2].split()
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+        return uptime - int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, AttributeError):
+        return None
 
 
 def _outcome(e: BaseException) -> tuple[bool, str]:

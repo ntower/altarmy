@@ -1018,56 +1018,64 @@ def hour_of(ladder: book.Ladder) -> Hour:
     )
 
 
+def pack_hour(hour_of_day: int, hour: Hour) -> str:
+    """One hour's entry in `price_hourly.hours`: `h:low*market*units*auctions`, h the UTC hour."""
+    return f"{hour_of_day}:{hour.low}*{hour.market}*{hour.units}*{hour.auctions}"
+
+
 def pack_hours(hours: Mapping[int, Hour]) -> str:
-    """A day's hours as `price_hourly.hours`: 24 slots by UTC hour, `low*market*units*auctions` or ""."""
-    return ";".join(
-        f"{hours[h].low}*{hours[h].market}*{hours[h].units}*{hours[h].auctions}" if h in hours else ""
-        for h in range(24)
-    )
+    """A day's hours as `price_hourly.hours`: their entries (`pack_hour`) joined by `;`."""
+    return ";".join(pack_hour(h, hours[h]) for h in sorted(hours))
 
 
 def unpack_hours(text: str) -> dict[int, Hour]:
-    """The hours `pack_hours` wrote; ValueError otherwise."""
-    slots = text.split(";")
-    if len(slots) != 24:
-        raise ValueError(f"price_hourly holds {len(slots)} hours")
-    out = {}
-    for h, slot in enumerate(slots):
-        if slot:
-            low, market, units, auctions = (int(n) for n in slot.split("*"))
-            out[h] = Hour(low, market, units, auctions)
+    """The hours of `price_hourly.hours`; ValueError if it isn't one. Entries (`pack_hour`) are appended as
+    scans and snapshots come, so the last one of an hour wins. Rows written before entries were appended
+    begin with 24 slots by hour (`low*market*units*auctions` or empty), any entries following them."""
+    parts = text.split(";")
+    out: dict[int, Hour] = {}
+    if len(parts) >= 24 and not any(":" in p for p in parts[:24]):
+        for h, slot in enumerate(parts[:24]):
+            if slot:
+                out[h] = _hour(slot)
+        parts = parts[24:]
+    for entry in parts:
+        h_text, colon, slot = entry.partition(":")
+        h = int(h_text)
+        if not colon or not 0 <= h < 24:
+            raise ValueError(f"not an hour of price_hourly: {entry!r}")
+        out[h] = _hour(slot)
     return out
 
 
+def _hour(slot: str) -> Hour:
+    low, market, units, auctions = (int(n) for n in slot.split("*"))
+    return Hour(low, market, units, auctions)
+
+
 def record_hours(conn: Connection, auction_house_id: int, at: datetime, hours: Mapping[int, Hour]) -> None:
-    """Set each item's slot for the UTC hour of `at` in `price_hourly` (the newest scan of an hour wins)."""
+    """Set each item's entry for the UTC hour of `at` in `price_hourly` (the newest written of an hour
+    wins): appended to the day's row, which is never read back to write it."""
     if not hours:
         return
     at = db.utc(at)
     t = schema.price_hourly
-    stored = {
-        r.item_id: r.hours
-        for r in conn.execute(
-            select(t.c.item_id, t.c.hours).where(
-                t.c.auction_house_id == auction_house_id,
-                t.c.day == at.date(),
-                t.c.item_id.in_(sorted(hours)),
-            )
-        )
-    }
-    rows = []
-    for item_id, hour in sorted(hours.items()):
-        day = unpack_hours(stored[item_id]) if item_id in stored else {}
-        day[at.hour] = hour
-        rows.append(
-            {
-                "auction_house_id": auction_house_id,
-                "item_id": item_id,
-                "day": at.date(),
-                "hours": pack_hours(day),
-            }
-        )
-    db.upsert(conn, t, rows, ["auction_house_id", "item_id", "day"], ["hours"])
+    rows = [
+        {
+            "auction_house_id": auction_house_id,
+            "item_id": item_id,
+            "day": at.date(),
+            "hours": pack_hour(at.hour, h),
+        }
+        for item_id, h in sorted(hours.items())
+    ]
+    db.upsert(
+        conn,
+        t,
+        rows,
+        ["auction_house_id", "item_id", "day"],
+        expressions=lambda new: {"hours": t.c.hours + ";" + new.hours},
+    )
 
 
 def prune(conn: Connection, now: datetime | None = None, keep_days: int = KEEP_DAYS) -> None:

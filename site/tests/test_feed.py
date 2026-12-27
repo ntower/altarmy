@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import Connection, select
 
 from altarmy_site import (
+    archive,
     blizzard,
     book,
     cli,
@@ -166,6 +167,32 @@ def test_hours_and_ends_are_recorded(conn: Connection) -> None:
     assert [tuple(r) for r in by_hours] == [(ORE, 1, 1, 0)]
     by_stack = conn.execute(select(k.c.item_id, k.c.stack, k.c.sold, k.c.expired)).all()
     assert [tuple(r) for r in by_stack] == [(ORE, 5, 1, 0)]
+
+
+def test_an_hours_price_is_appended_never_read_back(conn: Connection) -> None:
+    ah = house(conn)
+    day = at(T0).date()
+    prices.record_hours(conn, ah, at(T0), {ORE: prices.Hour(300, 300, 1, 1)})
+    prices.record_hours(conn, ah, at(T0 + HOUR), {ORE: prices.Hour(100, 110, 6, 2)})
+    prices.record_hours(conn, ah, at(T0 + HOUR + 600), {ORE: prices.Hour(90, 100, 7, 3)})  # the same hour
+    ph = schema.price_hourly
+    hours = conn.execute(select(ph.c.hours).where(ph.c.auction_house_id == ah, ph.c.day == day)).scalar_one()
+    assert hours == "12:300*300*1*1;13:100*110*6*2;13:90*100*7*3"
+    assert prices.unpack_hours(hours) == {12: prices.Hour(300, 300, 1, 1), 13: prices.Hour(90, 100, 7, 3)}
+
+
+def test_hours_written_before_entries_are_still_read() -> None:
+    slots = [""] * 24
+    slots[3] = "5*6*7*8"
+    old = ";".join(slots)
+    assert prices.unpack_hours(old) == {3: prices.Hour(5, 6, 7, 8)}
+    assert prices.unpack_hours(old + ";3:1*2*3*4;9:9*9*9*9") == {
+        3: prices.Hour(1, 2, 3, 4),  # appended since: it wins
+        9: prices.Hour(9, 9, 9, 9),
+    }
+    for bad in ("", "24:1*2*3*4", "1*2*3*4", "x:1*2*3*4", "3:1*2*3"):
+        with pytest.raises(ValueError):
+            prices.unpack_hours(bad)
 
 
 def test_a_newer_addon_scan_wins_and_an_older_one_is_passed_over(conn: Connection) -> None:
@@ -503,6 +530,59 @@ def test_a_poll_records_each_mapped_house_and_asks_only_for_whats_new(database: 
         assert ah is not None and current(conn, ah)[BAR][0] == 200
 
 
+def test_a_poll_says_where_each_houses_time_went(database: db.Database) -> None:
+    client = FakeClient({111: [served(T0, auction(1, ORE, unit=64))], 114: [None]})
+    alliance, horde = poll(database, client)
+    assert {"fetch", "parse", "record", "state", "diff", "write current", "hourly"} <= set(alliance.seconds)
+    assert set(horde.seconds) == {"fetch"}  # nothing new: fetched, nothing more
+
+
+class Kept:
+    """An archive sink keeping what it is given, by name; failing when told to."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.files: dict[str, bytes] = {}
+
+    def put(self, name: str, path: Path) -> None:
+        if self.fail:
+            raise OSError("bucket unreachable")
+        self.files[name] = path.read_bytes()
+
+
+def bodies_kept(database: db.Database) -> int:
+    with database.begin() as conn:
+        return len(conn.execute(select(schema.snapshot_bodies.c.snapshot_id)).all())
+
+
+def test_snapshots_go_straight_to_the_archive_never_through_the_database(database: db.Database) -> None:
+    with_neutral = replace(NORMAL, blizzard_houses=(("Alliance", 111), (versions.NEUTRAL, 117)))
+    client = FakeClient(
+        {111: [served(T0, auction(1, ORE, unit=64))], 117: [served(T0, auction(2, ORE, unit=80))]}
+    )
+    sink = Kept()
+    version = replace(FOREVER, realms=(with_neutral,))
+    alliance, neutral = feed.poll(database, version, lambda region: cast(blizzard.Client, client), sink)
+    assert sorted(sink.files) == [
+        "houses/forever/us/111/2025/11/04/2025-11-04T120000Z.csv.gz",  # by Blizzard's region and house
+        "houses/forever/us/117/2025/11/04/2025-11-04T120000Z.csv.gz",
+    ]
+    name = "houses/forever/us/111/2025/11/04/2025-11-04T120000Z.csv.gz"
+    assert archive.decode_auctions(sink.files[name]) == [[1, ORE, 1, 64, None, "LONG"]]
+    assert alliance.recorded is not None and neutral.recorded is not None
+    assert (alliance.warning, neutral.warning) == (None, None)
+    assert bodies_kept(database) == 0
+
+
+def test_a_snapshot_the_archive_refuses_is_kept_for_the_prune(database: db.Database) -> None:
+    client = FakeClient({111: [served(T0, auction(1, ORE, unit=64))], 114: [None]})
+    version = replace(FOREVER, realms=(NORMAL,))
+    alliance, _ = feed.poll(database, version, lambda region: cast(blizzard.Client, client), Kept(fail=True))
+    assert alliance.recorded is not None and alliance.error is None  # recorded all the same
+    assert alliance.warning is not None and "bucket unreachable" in alliance.warning
+    assert bodies_kept(database) == 1  # archive.run_auctions writes it out
+
+
 def test_a_neutral_house_is_only_archived_and_never_offered(database: db.Database) -> None:
     with_neutral = replace(NORMAL, blizzard_houses=(("Alliance", 111), (versions.NEUTRAL, 117)))
     client = FakeClient(
@@ -565,7 +645,9 @@ def test_the_feed_job_records_its_run_and_fails_when_every_house_did(
     cli.main(["--db", dbfile, "feed"])
     out = capsys.readouterr().out
     assert "Americas Normal Alliance (house 111): 1 items" in out
+    assert "Americas Normal Alliance (house 111) took fetch " in out
     assert "Americas Normal Horde (house 114): nothing new" in out
+    assert "Merged " in out and "auction houses of every game version" in out  # the merge runs after it
     failing = FakeClient({111: [blizzard.FeedError("x")], 114: [blizzard.FeedError("y")]})
     monkeypatch.setattr(blizzard, "from_env", lambda region: failing)
     with pytest.raises(SystemExit, match="Every one of the 2"):

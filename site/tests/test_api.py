@@ -2086,7 +2086,7 @@ def test_admins_see_an_items_history_at_any_house(client: TestClient, priced: Co
 
 def test_the_admin_page_shows_jobs_uploads_and_snapshots(client: TestClient, conn: Connection) -> None:
     now = db.utcnow()
-    run_id = jobs.start(conn, "merge", now=now)
+    run_id = jobs.start(conn, "feed", FOREVER, now=now)
     jobs.finish(conn, run_id, True, "Merged 1 auction houses", now=now)
     jobs.start(conn, "ingest", "tbc", now=now)  # another version's: not shown
     uploads.record_upload(conn, ME, FOREVER, "altarmy", "watcher", 10, "accepted", "2 prices", now=now)
@@ -2096,8 +2096,8 @@ def test_the_admin_page_shows_jobs_uploads_and_snapshots(client: TestClient, con
     assert got["now"] >= db.timestamp_text(now)
     status = {j["job"]: j for j in got["jobs"]}
     assert list(status) == list(jobs.CADENCE)
-    assert status["merge"]["ok"] and not status["merge"]["late"]
-    assert status["merge"]["summary"] == "Merged 1 auction houses"
+    assert status["feed"]["ok"] and not status["feed"]["late"]
+    assert status["feed"]["summary"] == "Merged 1 auction houses"
     assert status["ingest"] == {
         "job": "ingest",
         "game_version": None,
@@ -2107,7 +2107,7 @@ def test_the_admin_page_shows_jobs_uploads_and_snapshots(client: TestClient, con
         "late": True,
         "summary": "",
     }
-    assert [r["job"] for r in got["runs"]] == ["merge"]
+    assert [r["job"] for r in got["runs"]] == ["feed"]
     assert got["uploads"]["accepted_24h"] == 1 and got["uploads"]["uploaders_7d"] == 1
     assert [(u["user_uid"], u["detail"]) for u in got["uploads"]["recent"]] == [(ME, "2 prices")]
     ((source, stats),) = [(s["source"], s) for s in got["snapshots"]]

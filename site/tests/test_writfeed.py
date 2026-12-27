@@ -175,6 +175,21 @@ def test_the_houses_longest_unseen_go_first_and_none_starts_late(database: db.Da
     assert [(p.house_id, p.error) for p in polled] == [(111, None), (110, "no time left this hour")]
 
 
+def test_the_job_s_deadline_stops_the_writ_houses(database: db.Database) -> None:
+    eu = Region({110: A, 111: A}, {110: [served(T, auction(1, WRIT, unit=5))], 111: []})
+    polled = writfeed.poll(
+        database,
+        FOREVER,
+        lambda r: cast(blizzard.Client, eu),
+        WANTED,
+        None,
+        regions=("eu",),
+        clock=lambda: 100.0,
+        deadline=50.0,  # the job's time ran out before the writ houses began
+    )
+    assert {p.error for p in polled} == {"no time left this hour"}
+
+
 def test_a_house_gone_for_a_month_is_dropped(database: db.Database) -> None:
     old = int((db.utcnow() - writfeed.KEEP - timedelta(hours=1)).timestamp())
     poll(database, eu=Region({111: A}, {111: [served(old, auction(1, WRIT, unit=5))]}))
@@ -322,4 +337,4 @@ def test_the_feed_job_collects_the_writ_houses_after_its_own(
     assert "Writs us house 120 (Horde Auction House): 1 writ items of 1 auctions" in out
     assert "Writs eu house 114 (Horde Auction House): 1 writ items of 1 auctions" in out
     assert "Writs kr: auctions: 403" in out and "writ-house-failed" not in out
-    assert len(list((tmp_path / "bucket").rglob("*.gz"))) == 2
+    assert len(list((tmp_path / "bucket").rglob("*.gz"))) == 3  # and the house the feed processes in full

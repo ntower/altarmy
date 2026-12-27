@@ -14,9 +14,15 @@ Per day `D` (`YYYY/MM/YYYY-MM-DD`):
   auctions are in `auctions/`). Who uploaded it is never written.
 - `price_daily/D.jsonl.gz`, `price_sales_daily/D.jsonl.gz`: the day's rows of those tables, with their
   house.
-- `auctions/D.jsonl.gz`: one line per hourly feed snapshot of the day (`feed.py`) with a body: its `id`
-  (the snapshot's, as in `snapshots/`), house, `status`, `scanned_at` and `auctions` (`[id, item,
-  quantity, unit_price, bid, time_left]`).
+- `auctions/D.jsonl.gz`: one line per hourly feed snapshot of the day (`feed.py`) whose auctions were kept
+  in the database (`snapshot_bodies`: no archive was given, or writing to it failed): its `id` (the
+  snapshot's, as in `snapshots/`), house, `status`, `scanned_at` and `auctions` (`[id, item, quantity,
+  unit_price, bid, time_left]`).
+
+The hourly feeds write every Blizzard house's snapshot straight here as it comes, never through the database
+(`house_snapshot_name`: `houses/<version>/<region>/<house id>/YYYY/MM/DD/<time>.csv.gz`, Blizzard's region
+and house id, lines of `encode_auctions`), the houses `feed.poll` processes in full and the writ feed's alike;
+its line in `snapshots/` tells it apart by house and `scanned_at`.
 
 A day is archived once SETTLED_DAYS have passed (an upload may carry a scan up to 30 days old, and the
 merge rewrites the last 30 days' daily rows), oldest first, each day's files written before
@@ -35,7 +41,7 @@ import shutil
 import tempfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import IO, Any, Protocol
 
@@ -100,6 +106,21 @@ def _int(text: str) -> int | None:
 def save_body(conn: Connection, snapshot_id: int, format: str, body: bytes) -> None:
     """Keep a snapshot's full scan until the archive has it."""
     conn.execute(schema.snapshot_bodies.insert().values(snapshot_id=snapshot_id, format=format, body=body))
+
+
+def house_snapshot_name(game_version: str, region: str, house_id: int, t: int) -> str:
+    """Where a Blizzard house's hourly snapshot (gathered at `t`, Unix seconds) goes in the archive, by
+    Blizzard's region and house id."""
+    at = datetime.fromtimestamp(t, UTC)
+    return f"houses/{game_version}/{region}/{house_id}/{at:%Y/%m/%d}/{at:%Y-%m-%dT%H%M%SZ}.csv.gz"
+
+
+def put_house_snapshot(sink: Sink, name: str, snap: snapshots.Snapshot) -> None:
+    """Write a snapshot's auctions (`encode_auctions`) to the archive as `name`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "auctions.csv.gz"
+        path.write_bytes(encode_auctions(snap))
+        sink.put(name, path)
 
 
 # --- where the files go -----------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import argparse
 import getpass
 import os
 import sys
+import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -55,11 +56,18 @@ def _version(args: argparse.Namespace) -> GameVersion:
 
 
 def _database(args: argparse.Namespace) -> db.Database:
-    """`--db`, else DATABASE_URL, else the default SQLite file (absolute, so the server's threads agree)."""
+    """`--db`, else DATABASE_URL, else the default SQLite file (absolute, so the server's threads agree).
+
+    A Cloud Run job (`CLOUD_RUN_JOB`) never migrates on first use: the deploy runs the migrate job (which
+    migrates explicitly) before it defines the jobs with a new image."""
     if args.db:
         return db.Database(db.sqlite_url(Path(args.db).resolve()))
     url = db.default_url()
-    return db.Database(url if url != db.sqlite_url(db.DEFAULT_DB) else db.sqlite_url(db.DEFAULT_DB.resolve()))
+    migrate = not os.environ.get("CLOUD_RUN_JOB")
+    return db.Database(
+        url if url != db.sqlite_url(db.DEFAULT_DB) else db.sqlite_url(db.DEFAULT_DB.resolve()),
+        migrate=migrate,
+    )
 
 
 def cmd_ingest(args: argparse.Namespace) -> None:
@@ -139,22 +147,39 @@ def cmd_prune(args: argparse.Namespace) -> None:
 
 def cmd_merge(args: argparse.Namespace) -> None:
     with jobs.recording(args.database, "merge") as run:
-        with args.database.begin() as conn:
-            changed = merge.merge(conn)
-            observations = merge.observation_count(conn)
-            moved = _price_versions(conn, [ah for ah, c in changed.items() if c])
-        run.say(
-            f"Merged {len(changed)} auction houses of every game version ({sum(changed.values())} changed); "
-            f"{observations} price observations stored."
-        )
-        if observations >= merge.PARTITION_AT:
-            run.warn(
-                f"price_observations has {observations} rows (limit {merge.PARTITION_AT}): "
-                "partition it by month.",
-                alert=merge.PARTITION_ALERT,
-                observations=observations,
-            )
+        moved = _merge(args.database, run)
         run.say(_signal(signals.from_env(), moved))
+
+
+def _merge(database: db.Database, run: jobs.Run) -> dict[str, dict[int, int]]:
+    """The merge of every version's auction houses (`merge.run`), said; the price versions of those that
+    changed, to signal."""
+    merged = merge.run(database)
+    with database.begin() as conn:
+        observations = merge.observation_count(conn)
+        moved = _price_versions(conn, [m.auction_house_id for m in merged if m.changed])
+    run.say(
+        f"Merged {len(merged)} auction houses of every game version "
+        f"({sum(m.changed for m in merged)} changed, {sum(m.skipped for m in merged)} with nothing new); "
+        f"{observations} price observations stored."
+    )
+    for m in merged:
+        if m.error:
+            run.say(f"House {m.auction_house_id} not merged ({m.error}): it is merged in full next time.")
+        elif not m.skipped:
+            run.log(
+                f"Merged house {m.auction_house_id} ({m.days} days recomputed"
+                + (", changed" if m.changed else "")
+                + f"): {jobs.Stopwatch(seconds=dict(m.seconds)).summary()}"
+            )
+    if observations >= merge.PARTITION_AT:
+        run.warn(
+            f"price_observations has {observations} rows (limit {merge.PARTITION_AT}): "
+            "partition it by month.",
+            alert=merge.PARTITION_ALERT,
+            observations=observations,
+        )
+    return moved
 
 
 def cmd_feed_load(args: argparse.Namespace) -> None:
@@ -195,17 +220,31 @@ def _feed_client(region: str) -> blizzard.Client:
     return client
 
 
+# The hourly feed job's writ houses start no later than this many seconds into the job, inside its 30 min task
+# timeout (deploy/deploy.sh): the merge it runs first takes what it needs.
+FEED_DEADLINE = 25 * 60.0
+
+
 def cmd_feed(args: argparse.Namespace) -> None:
-    """The hourly feed: every mapped auction house from Blizzard's API (`feed.poll`), then signals."""
+    """The hourly job: every mapped auction house from Blizzard's API (`feed.poll`), then the merge of every
+    version's houses (`merge.run`: those with nothing new skipped), the signals, and the writ houses
+    (`writfeed.poll`) until FEED_DEADLINE."""
+    deadline = time.monotonic() - (jobs.process_age() or 0.0) + FEED_DEADLINE
     version = _version(args)
     with jobs.recording(args.database, "feed", version.key) as run:
         clients: dict[str, blizzard.Client] = {}
-        polled = feed.poll(
-            args.database, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r))
-        )
+
+        def client_for(region: str) -> blizzard.Client:
+            return clients.get(region) or clients.setdefault(region, _feed_client(region))
+
+        sink = archive.sink_for(args.archive) if args.archive else None
+        if sink is None:
+            run.say(
+                "No archive given: the snapshots' auctions are kept for the prune, the writ houses' not kept."
+            )
+        polled = feed.poll(args.database, version, client_for, sink)
         if not polled:
             run.say(f"No {version.key} auction house is mapped to Blizzard's (versions.BLIZZARD_HOUSES).")
-            return
         for p in polled:
             where = f"{p.realm} {p.faction} (house {p.house_id})"
             got = p.recorded
@@ -218,11 +257,18 @@ def cmd_feed(args: argparse.Namespace) -> None:
                     f"{where}: {got.items} items, {got.moved} moved, {got.ended} ended, {got.posted} posted"
                     + (" (stale)" if got.stale else " (held back: cut short)" if got.quarantined else "")
                 )
-        moved = [p.auction_house_id for p in polled if p.recorded is not None and p.recorded.moved]
+            if p.warning is not None:
+                run.warn(f"{where}: {p.warning}", alert=feed.FEED_ALERT, house=p.house_id)
+            if p.seconds:
+                run.log(f"{where} took {jobs.Stopwatch(seconds=dict(p.seconds)).summary()}")
+        fed = [p.auction_house_id for p in polled if p.recorded is not None and p.recorded.moved]
+        merged = _merge(args.database, run)  # right after the snapshots, so it reads this hour's
         with args.database.begin() as conn:
-            versions_moved = _price_versions(conn, moved)
-        run.say(_signal(signals.from_env(), versions_moved))
-        _writ_feed(args, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r)), run)
+            moved = _price_versions(conn, set(fed) | {ah for houses in merged.values() for ah in houses})
+        run.say(_signal(signals.from_env(), moved))
+        if not polled:
+            return
+        _writ_feed(args, version, client_for, sink, run, deadline)
         if all(p.error is not None for p in polled):
             sys.exit(f"Every one of the {len(polled)} auction houses failed.")
 
@@ -231,18 +277,18 @@ def _writ_feed(
     args: argparse.Namespace,
     version: GameVersion,
     client_for: Callable[[str], blizzard.Client],
+    sink: archive.Sink | None,
     run: jobs.Run,
+    deadline: float | None = None,
 ) -> None:
-    """The rest of the hourly feed: the writ items of every other house (`writfeed.poll`)."""
+    """The rest of the hourly feed: the writ items of every other house (`writfeed.poll`), none started after
+    `deadline` (`time.monotonic`)."""
     with args.database.begin() as conn:
         wanted = writprices.writ_items(conn, version.key)
     if not wanted:
         run.say(f"No {version.key} writs loaded (ingest first): no writ houses collected.")
         return
-    sink = archive.sink_for(args.archive) if args.archive else None
-    if sink is None:
-        run.say("No archive given: the writ houses' auctions are not kept.")
-    for p in writfeed.poll(args.database, version, client_for, wanted, sink):
+    for p in writfeed.poll(args.database, version, client_for, wanted, sink, deadline=deadline):
         where = f"Writs {p.region} house {p.house_id} ({p.name})" if p.house_id else f"Writs {p.region}"
         if p.items is not None:
             run.say(f"{where}: {p.items} writ items of {p.auctions} auctions")

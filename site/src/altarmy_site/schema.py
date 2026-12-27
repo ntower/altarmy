@@ -530,6 +530,24 @@ archive_progress = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+# How far the merge (`merge.py`) has got with each auction house: the newest accepted snapshot it covered
+# and the day it merged for, so an hour with nothing new skips the house and a merge recomputes only the
+# days new snapshots fall on (revision 0039).
+merge_progress = Table(
+    "merge_progress",
+    metadata,
+    Column(
+        "auction_house_id",
+        Integer,
+        ForeignKey("auction_houses.id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
+    Column("snapshot_id", Integer, nullable=False),  # no key: snapshots are pruned
+    Column("merged_day", Date, nullable=False),
+    Column("merged_at", DateTime(timezone=True), nullable=False),
+)
+
 # Prices a snapshot added: only items whose price or last-seen day moved. Pruned after KEEP_DAYS once
 # archived (`prices.prune`).
 price_observations = Table(
@@ -637,8 +655,9 @@ price_daily = Table(
     Index(None, "auction_house_id", "day"),  # a house's recent days (revision 0032)
 )
 
-# Each item's price per hour of a day, from every scan and snapshot (`prices.pack_hours`: per hour
-# `low*market*units*auctions`, "" for an hour with none). Kept 14 days; the merge rolls it into price_daily.
+# Each item's price per hour of a day, from every scan and snapshot: `h:low*market*units*auctions` entries
+# appended as they come, the last of an hour winning (`prices.record_hours`, `unpack_hours`; rows from before
+# begin with 24 slots by hour). Kept 14 days; the merge rolls it into price_daily.
 price_hourly = Table(
     "price_hourly",
     metadata,
