@@ -44,9 +44,10 @@ merged. `run` merges each house in a transaction of its own, so its locks are he
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence, Set
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
+from typing import Any
 
 from sqlalchemy import Connection, bindparam, func, select, update
 
@@ -119,8 +120,9 @@ def run(
         ids = houses(conn, game_version)
     out = []
     for ah in ids:
-        with database.begin() as conn:
-            out.append(merge_house(conn, ah, day))
+        with database.connect() as conn:
+            out.append(merge_house(conn, ah, day, commit=conn.commit))
+            conn.commit()
     return out
 
 
@@ -129,10 +131,18 @@ def merge_auction_house(conn: Connection, auction_house_id: int, today: date) ->
     return merge_house(conn, auction_house_id, today).changed
 
 
-def merge_house(conn: Connection, auction_house_id: int, today: date) -> HouseMerge:
+def merge_house(
+    conn: Connection, auction_house_id: int, today: date, *, commit: Callable[[], None] | None = None
+) -> HouseMerge:
     """Recompute the auction house's daily medians and 7-day columns, as far as anything new calls for:
     nothing when no snapshot was accepted since it was merged today; else the daily figures of the days the
-    new snapshots fall on (`_dirty_days`) and the 7-day columns."""
+    new snapshots fall on (`_dirty_days`) and the 7-day columns.
+
+    Everything is read first; then the rows that moved are written `WRITE_CHUNK` at a time, `commit` called
+    after each chunk (`run` commits; a caller owning the transaction passes none), so an upload to the house
+    never waits on more than one chunk's locks; the progress row comes last, so a merge cut short is done
+    again in full next time (its writes are what that merge writes anyway)."""
+    commit = commit or (lambda: None)
     watch = jobs.Stopwatch()
     with watch.step("progress"):
         progress = _progress(conn, auction_house_id)
@@ -174,19 +184,6 @@ def merge_house(conn: Connection, auction_house_id: int, today: date) -> HouseMe
             opened, closed = slots[min(slots)].market, slots[max(slots)].market
         if (m, opened, closed) != (r.median, r.open, r.close):
             daily_updates.append({"i": r.item_id, "d": r.day, "m": m, "o": opened, "c": closed})
-    if daily_updates:
-        with watch.step("write daily"):
-            conn.execute(
-                update(pd)
-                .where(
-                    pd.c.auction_house_id == auction_house_id,
-                    pd.c.item_id == bindparam("i"),
-                    pd.c.day == bindparam("d"),
-                )
-                .values(median=bindparam("m"), open=bindparam("o"), close=bindparam("c")),
-                daily_updates,
-            )
-
     with watch.step("sales"):
         sold = _sales(conn, auction_house_id, today)
     with watch.step("feed"):
@@ -208,13 +205,29 @@ def merge_house(conn: Connection, auction_house_id: int, today: date) -> HouseMe
             )
             if now != tuple(r[1:]):
                 updates.append(dict(zip(_CURRENT, (r.item_id, *now), strict=True)))
-        if updates:
-            conn.execute(
-                update(pc)
-                .where(pc.c.auction_house_id == auction_house_id, pc.c.item_id == bindparam("b_item"))
-                .values({column: bindparam(f"b_{column}") for column in _CURRENT[1:]}),
-                [{f"b_{k}": v for k, v in u.items()} for u in updates],
+    commit()  # the reads' transaction ends here: it held no row locks, but nothing written waits on it
+    with watch.step("write daily"):
+        daily = (
+            update(pd)
+            .where(
+                pd.c.auction_house_id == auction_house_id,
+                pd.c.item_id == bindparam("i"),
+                pd.c.day == bindparam("d"),
             )
+            .values(median=bindparam("m"), open=bindparam("o"), close=bindparam("c"))
+        )
+        for chunk in _chunks(daily_updates):
+            conn.execute(daily, chunk)
+            commit()
+    with watch.step("write current"):
+        current = (
+            update(pc)
+            .where(pc.c.auction_house_id == auction_house_id, pc.c.item_id == bindparam("b_item"))
+            .values({column: bindparam(f"b_{column}") for column in _CURRENT[1:]})
+        )
+        for chunk in _chunks([{f"b_{k}": v for k, v in u.items()} for u in updates]):
+            conn.execute(current, chunk)
+            commit()
 
     changed = bool(daily_updates or updates)
     if changed:
@@ -222,6 +235,15 @@ def merge_house(conn: Connection, auction_house_id: int, today: date) -> HouseMe
     with watch.step("progress"):
         _set_progress(conn, auction_house_id, newest if newest is not None else 0, today)
     return HouseMerge(auction_house_id, changed, days=len(dirty), seconds=watch.seconds)
+
+
+# rows written per transaction (`merge_house`)
+WRITE_CHUNK = 1000
+
+
+def _chunks(rows: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    for i in range(0, len(rows), WRITE_CHUNK):
+        yield rows[i : i + WRITE_CHUNK]
 
 
 # price_current's columns the merge keeps, after the item (in the order merge_house reads them)

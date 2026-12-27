@@ -1,5 +1,7 @@
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, time, timedelta
 
+import pytest
 from sqlalchemy import Connection, select
 
 from altarmy_site import book, db, feed, merge, prices, schema, store
@@ -311,3 +313,37 @@ def test_the_hourly_merge_keeps_each_house_as_it_goes(database: db.Database) -> 
         mp = schema.merge_progress
         assert conn.execute(select(mp.c.merged_day).where(mp.c.auction_house_id == ah)).scalar_one() == TODAY
     assert all(m.skipped for m in merge.run(database, FOREVER, today=TODAY))  # every house is merged
+
+
+def test_the_hourly_merge_writes_a_chunk_at_a_time_and_leaves_what_one_transaction_does(
+    database: db.Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # an upload waits on no more than a chunk's locks, and the result is the same
+    with database.begin() as conn:
+        ah = prices.unnamed_auction_house(conn, FOREVER)
+        for day in (TODAY - timedelta(days=1), TODAY):
+            at = datetime.combine(day, time(12), tzinfo=UTC)
+            prices.record_snapshot(conn, ah, "manual", at, [Observation(i, 40 + i, at) for i in (1, 2, 3)])
+    monkeypatch.setattr(merge, "WRITE_CHUNK", 1)
+    commits = 0
+    real = merge.merge_house
+
+    def counted(
+        conn: Connection, ah: int, today: date, *, commit: Callable[[], None] | None = None
+    ) -> merge.HouseMerge:
+        def count() -> None:
+            nonlocal commits
+            commits += 1
+            assert commit is not None
+            commit()
+
+        return real(conn, ah, today, commit=count)
+
+    monkeypatch.setattr(merge, "merge_house", counted)
+    merge.run(database, FOREVER, today=TODAY)
+    with database.begin() as conn:
+        chunked = merged_state(conn, ah)
+        conn.execute(schema.merge_progress.delete())
+        real(conn, ah, TODAY)
+        assert merged_state(conn, ah) == chunked
+    assert commits > 3  # the reads, then each row moved on its own
