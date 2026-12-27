@@ -1,3 +1,4 @@
+import argparse
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -652,3 +653,12 @@ def test_price_confidence_flags_every_doubt_most_actionable_first() -> None:
     assert flags(gone, watched=prices.WATCHED_ENOUGH_HOURS) == ("sold_out", "one_pair")
     assert flags(replace(known, listed=False, quantity=0)) == ("unlisted", "unwatched")
     assert prices.confidence(replace(known, sold_pairs_7d=3), 1, 0.0).sold_pairs == 3
+
+
+def test_a_cloud_run_job_never_migrates_on_first_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://u:p@localhost/x")
+    args = argparse.Namespace(db=None)
+    monkeypatch.setenv("CLOUD_RUN_JOB", "altarmy-feed-forever")
+    assert not cli._database(args).migrates  # the deploy's migrate job did, before defining the jobs
+    monkeypatch.delenv("CLOUD_RUN_JOB")
+    assert cli._database(args).migrates

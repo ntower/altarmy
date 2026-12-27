@@ -647,6 +647,7 @@ def test_the_feed_job_records_its_run_and_fails_when_every_house_did(
     assert "Americas Normal Alliance (house 111): 1 items" in out
     assert "Americas Normal Alliance (house 111) took fetch " in out
     assert "Americas Normal Horde (house 114): nothing new" in out
+    assert "Merged " in out and "auction houses of every game version" in out  # the merge runs after it
     failing = FakeClient({111: [blizzard.FeedError("x")], 114: [blizzard.FeedError("y")]})
     monkeypatch.setattr(blizzard, "from_env", lambda region: failing)
     with pytest.raises(SystemExit, match="Every one of the 2"):

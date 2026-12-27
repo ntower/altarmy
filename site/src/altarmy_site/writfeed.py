@@ -30,7 +30,7 @@ from .versions import NEUTRAL_HOUSES, GameVersion
 REGIONS = ("us", "eu", "kr", "tw")  # the API regions that serve Forever
 KEEP = timedelta(days=30)  # a house not refreshed for this long is dropped
 PARTIAL_HOLD = timedelta(hours=6)  # a snapshot cut short is held back while the one before is this recent
-BUDGET = 20 * 60.0  # seconds: no house is started after this, well inside the job's 30 min timeout
+BUDGET = 20 * 60.0  # seconds: no house is started after this, unless the job gives a deadline of its own
 FAILED_ALERT = "writ-house-failed"  # the `Run.warn` tag of a house (or region) collected before that failed
 
 
@@ -144,11 +144,13 @@ def poll(
     *,
     regions: tuple[str, ...] = REGIONS,
     clock: Callable[[], float] = time.monotonic,
+    deadline: float | None = None,
 ) -> list[Polled]:
     """Fetch, archive and record every house of `regions` that `feed.poll` doesn't process, the one longest
-    unseen first, starting none after BUDGET seconds. A house or region that fails is a `Polled.error`; one
-    whose archiving fails is recorded all the same. An empty house never seen before leaves nothing."""
-    started = clock()
+    unseen first, starting none after `deadline` (a `clock` time; default: BUDGET seconds from now). A house
+    or region that fails is a `Polled.error`; one whose archiving fails is recorded all the same. An empty
+    house never seen before leaves nothing."""
+    stop = clock() + BUDGET if deadline is None else deadline
     with database.begin() as conn:
         t = schema.writ_houses
         conn.execute(t.delete().where(t.c.game_version == version.key, t.c.gathered_at < db.utcnow() - KEEP))
@@ -174,7 +176,7 @@ def poll(
     for region, house_id, name in todo:
         since = seen.get((region, house_id))
         known = since is not None
-        if clock() - started > BUDGET:
+        if clock() > stop:
             out.append(Polled(region, house_id, name, error="no time left this hour", known=known))
             continue
         try:

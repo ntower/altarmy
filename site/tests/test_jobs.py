@@ -107,11 +107,12 @@ def test_a_run_is_running_until_it_finishes_or_times_out(conn: Connection) -> No
 
 
 def test_late_is_twice_the_cadence(conn: Connection) -> None:
-    assert jobs.late("merge", None, T0)
-    assert not jobs.late("merge", T0 - timedelta(hours=2), T0)
-    assert jobs.late("merge", T0 - timedelta(hours=2, minutes=1), T0)
+    assert jobs.late("feed", None, T0)
+    assert not jobs.late("feed", T0 - timedelta(hours=2), T0)
+    assert jobs.late("feed", T0 - timedelta(hours=2, minutes=1), T0)
     assert not jobs.late("ingest", T0 - timedelta(hours=47), T0)
-    assert set(jobs.CADENCE) == set(schema.JOBS) - {"ahledger"}  # gone; its old runs stay
+    # ahledger is gone (its old runs stay); the merge runs inside the feed job, its own by hand alone
+    assert set(jobs.CADENCE) == set(schema.JOBS) - {"ahledger", "merge"}
 
 
 def test_a_stopwatch_adds_up_each_steps_seconds() -> None:

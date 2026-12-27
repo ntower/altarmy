@@ -176,6 +176,13 @@ schedule() { # schedule NAME CRON: run the Cloud Run job NAME on CRON (UTC); an 
     --oauth-token-scope https://www.googleapis.com/auth/cloud-platform "${G[@]}"
 }
 
+unschedule() { # unschedule NAME: the Cloud Scheduler job NAME deleted, if there is one
+  if gcloud scheduler jobs describe "$1" --location "$REGION" "${G[@]}" >/dev/null 2>&1; then
+    echo "schedule $1: deleted"
+    gcloud scheduler jobs delete "$1" --location "$REGION" "${G[@]}"
+  fi
+}
+
 scheduler() { # scheduler prod|staging: the same cadence (jobs.CADENCE); staging's a few minutes after prod's,
   # so the two never run at once on the shared Cloud SQL instance
   env_config "${1:?prod or staging}"
@@ -184,11 +191,13 @@ scheduler() { # scheduler prod|staging: the same cadence (jobs.CADENCE); staging
   schedule "$JOB_PREFIX-ingest-tbc" "$((0 + m)) 9 * * *"
   schedule "$JOB_PREFIX-ingest-forever" "$((15 + m)) 9 * * *"
   schedule "$JOB_PREFIX-prune" "$((0 + m)) 10 * * *"
-  schedule "$JOB_PREFIX-merge" "$((30 + m)) * * * *" # hourly: daily medians and 7-day price statistics
+  # the merge runs inside the feed job, right after the snapshots (no schedule of its own any more)
+  unschedule "$JOB_PREFIX-merge"
   # hourly at :32: Blizzard refreshes Forever's houses once an hour, at :23-:28 when measured on 2026-11-19
   # (Last-Modified, polled every 5 min), so :32 records each refresh within about 5-10 minutes with a few
   # minutes' margin; a refresh later than that is only an hour late (the run gets a 304, the next records it).
-  # It runs just after the :30 merge, so the merge reads the previous hour's snapshot. Only once deploy.sh made it.
+  # The job then merges every version's houses (daily medians, 7-day statistics) and collects the writ
+  # houses. Only once deploy.sh made it.
   if gcloud run jobs describe "$JOB_PREFIX-feed-forever" --region "$REGION" "${G[@]}" >/dev/null 2>&1; then
     schedule "$JOB_PREFIX-feed-forever" "$((32 + m)) * * * *"
   else

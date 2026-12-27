@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Deploy an image to an environment, in order:
-#   1. define the Cloud Run jobs with the new image (migrate, merge, ingest-tbc, ingest-forever, prune, and
-#      feed-forever once `setup.sh blizzard ENV` made its secrets); `setup.sh scheduler ENV` schedules all
-#      but migrate
-#   2. run the migrate job and wait: migrations run once per deploy, before any new instance starts;
-#      skipped when no file under MIGRATIONS changed since the commit the service runs (below)
+#   1. define the migrate job with the new image, run it and wait: migrations run once per deploy, before
+#      any new job or instance starts; skipped when no file under MIGRATIONS changed since the commit the
+#      service runs (below)
+#   2. define the other Cloud Run jobs with the new image (merge, ingest-tbc, ingest-forever, prune, and
+#      feed-forever once `setup.sh blizzard ENV` made its secrets); `setup.sh scheduler ENV` schedules the
+#      ingests, the prune and the feed (which runs the merge)
 #   3. deploy the Cloud Run service (its instances never migrate); prod: the Discord relay too, if
 #      `setup.sh discord` made it
 #   4. build the front end and deploy it to Firebase Hosting (prod: the live site; staging: the
@@ -48,7 +49,8 @@ changed() { # changed PATHSPEC...: whether the checkout (untracked files too) di
 COMMON=(--image "$IMAGE" --region "$REGION" --service-account "$RUN_SA"
   --set-cloudsql-instances "$SQL_CONNECTION" --set-secrets "DATABASE_URL=$SECRET:latest")
 
-job() { # job NAME ARGS...: the CLI with ARGS, as a Cloud Run job; JOB_SECRETS (NAME=SECRET:latest,...) adds secrets
+job() { # job NAME ARGS...: the CLI with ARGS, as a Cloud Run job; JOB_SECRETS (NAME=SECRET:latest,...) adds secrets,
+  # JOB_MEMORY sets its memory (default 2Gi)
   local name="$1"
   shift
   local args
@@ -58,12 +60,21 @@ job() { # job NAME ARGS...: the CLI with ARGS, as a Cloud Run job; JOB_SECRETS (
     run=("${run[@]/#DATABASE_URL=$SECRET:latest/DATABASE_URL=$SECRET:latest,$JOB_SECRETS}")
   fi
   gcloud run jobs deploy "$name" "${run[@]}" --command altarmy-site --args="$args" \
-    --memory 2Gi --cpu 1 --max-retries 1 --task-timeout 30m     --set-env-vars "$FIREBASE_VARS,DB_POOL_SIZE=1,DB_MAX_OVERFLOW=0" \
+    --memory "${JOB_MEMORY:-2Gi}" --cpu 1 --max-retries 1 --task-timeout 30m     --set-env-vars "$FIREBASE_VARS,DB_POOL_SIZE=1,DB_MAX_OVERFLOW=0" \
     "${GCLOUD_FLAGS[@]}"
 }
 
+# The migrate job first, run before any other job is defined with the new image: the jobs never migrate on
+# startup (cli._database), so a scheduled run must never meet an older schema than its code.
 echo "== jobs ($ENV_NAME)"
 job "$JOB_PREFIX-migrate" migrate
+if changed "${MIGRATIONS[@]}"; then
+  echo "== migrate"
+  gcloud run jobs execute "$JOB_PREFIX-migrate" --region "$REGION" --wait "${GCLOUD_FLAGS[@]}"
+else
+  echo "== migrate: no migration changed since $DEPLOYED, skipped"
+fi
+# the merge runs inside the hourly feed job; this one is for running it by hand (not scheduled)
 job "$JOB_PREFIX-merge" merge
 job "$JOB_PREFIX-ingest-tbc" --game-version tbc ingest --only-if-new --cache /tmp/cache
 job "$JOB_PREFIX-ingest-forever" --game-version forever ingest --only-if-new --cache /tmp/cache
@@ -76,13 +87,6 @@ if gcloud secrets describe "$BLIZZARD_KEY_SECRET" "${GCLOUD_FLAGS[@]}" >/dev/nul
     job "$JOB_PREFIX-feed-forever" --game-version forever feed --archive "gs://$ARCHIVE_BUCKET/"
 else
   echo "== $JOB_PREFIX-feed-forever: no $BLIZZARD_KEY_SECRET secret yet (setup.sh blizzard $ENV_NAME), skipped"
-fi
-
-if changed "${MIGRATIONS[@]}"; then
-  echo "== migrate"
-  gcloud run jobs execute "$JOB_PREFIX-migrate" --region "$REGION" --wait "${GCLOUD_FLAGS[@]}"
-else
-  echo "== migrate: no migration changed since $DEPLOYED, skipped"
 fi
 
 echo "== service $SERVICE"
