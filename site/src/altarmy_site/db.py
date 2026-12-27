@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -192,20 +192,23 @@ def upsert(
     keys: Sequence[str],
     update: Sequence[str] | None = None,
     where: Any = None,
+    expressions: Callable[[Any], Mapping[str, Any]] | None = None,
 ) -> None:
     """Insert `rows`, updating `update` (default: every non-key column given) where `keys` collide.
 
     An empty `update` ignores collisions. `where` limits which existing rows are updated; refer to the
-    incoming row as `excluded(table)`."""
+    incoming row as `excluded(table)`. `expressions`, given the incoming row's columns, sets those columns
+    to what it returns instead (`{"hours": table.c.hours + ";" + new.hours}`: appended to)."""
     if not rows:
         return
     insert = sqlite.insert if conn.dialect.name == "sqlite" else postgresql.insert
     stmt = insert(table)
     cols = [c for c in rows[0] if c not in keys] if update is None else list(update)
     if cols:
-        stmt = stmt.on_conflict_do_update(
-            index_elements=list(keys), set_={c: stmt.excluded[c] for c in cols}, where=where
-        )
+        set_: dict[str, Any] = {c: stmt.excluded[c] for c in cols}
+        if expressions is not None:
+            set_.update(expressions(stmt.excluded))
+        stmt = stmt.on_conflict_do_update(index_elements=list(keys), set_=set_, where=where)
     else:
         stmt = stmt.on_conflict_do_nothing(index_elements=list(keys))
     conn.execute(stmt, [dict(r) for r in rows])

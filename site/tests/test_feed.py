@@ -169,6 +169,32 @@ def test_hours_and_ends_are_recorded(conn: Connection) -> None:
     assert [tuple(r) for r in by_stack] == [(ORE, 5, 1, 0)]
 
 
+def test_an_hours_price_is_appended_never_read_back(conn: Connection) -> None:
+    ah = house(conn)
+    day = at(T0).date()
+    prices.record_hours(conn, ah, at(T0), {ORE: prices.Hour(300, 300, 1, 1)})
+    prices.record_hours(conn, ah, at(T0 + HOUR), {ORE: prices.Hour(100, 110, 6, 2)})
+    prices.record_hours(conn, ah, at(T0 + HOUR + 600), {ORE: prices.Hour(90, 100, 7, 3)})  # the same hour
+    ph = schema.price_hourly
+    hours = conn.execute(select(ph.c.hours).where(ph.c.auction_house_id == ah, ph.c.day == day)).scalar_one()
+    assert hours == "12:300*300*1*1;13:100*110*6*2;13:90*100*7*3"
+    assert prices.unpack_hours(hours) == {12: prices.Hour(300, 300, 1, 1), 13: prices.Hour(90, 100, 7, 3)}
+
+
+def test_hours_written_before_entries_are_still_read() -> None:
+    slots = [""] * 24
+    slots[3] = "5*6*7*8"
+    old = ";".join(slots)
+    assert prices.unpack_hours(old) == {3: prices.Hour(5, 6, 7, 8)}
+    assert prices.unpack_hours(old + ";3:1*2*3*4;9:9*9*9*9") == {
+        3: prices.Hour(1, 2, 3, 4),  # appended since: it wins
+        9: prices.Hour(9, 9, 9, 9),
+    }
+    for bad in ("", "24:1*2*3*4", "1*2*3*4", "x:1*2*3*4", "3:1*2*3"):
+        with pytest.raises(ValueError):
+            prices.unpack_hours(bad)
+
+
 def test_a_newer_addon_scan_wins_and_an_older_one_is_passed_over(conn: Connection) -> None:
     ah = house(conn)
     record(conn, ah, snap(T0, auction(1, ORE, unit=64, qty=3)))

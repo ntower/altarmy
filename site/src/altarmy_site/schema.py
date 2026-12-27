@@ -655,8 +655,9 @@ price_daily = Table(
     Index(None, "auction_house_id", "day"),  # a house's recent days (revision 0032)
 )
 
-# Each item's price per hour of a day, from every scan and snapshot (`prices.pack_hours`: per hour
-# `low*market*units*auctions`, "" for an hour with none). Kept 14 days; the merge rolls it into price_daily.
+# Each item's price per hour of a day, from every scan and snapshot: `h:low*market*units*auctions` entries
+# appended as they come, the last of an hour winning (`prices.record_hours`, `unpack_hours`; rows from before
+# begin with 24 slots by hour). Kept 14 days; the merge rolls it into price_daily.
 price_hourly = Table(
     "price_hourly",
     metadata,
