@@ -2,7 +2,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
-from sqlalchemy import Connection, select
+from sqlalchemy import Connection, exc, select
 
 from altarmy_site import book, db, feed, merge, prices, schema, store
 from altarmy_site.auctionator import DayStats, ItemPrice
@@ -347,3 +347,29 @@ def test_the_hourly_merge_writes_a_chunk_at_a_time_and_leaves_what_one_transacti
         real(conn, ah, TODAY)
         assert merged_state(conn, ah) == chunked
     assert commits > 3  # the reads, then each row moved on its own
+
+
+def test_a_house_that_deadlocks_is_left_for_next_time_and_the_others_go_on(
+    database: db.Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with database.begin() as conn:
+        first = prices.unnamed_auction_house(conn, FOREVER)
+        second = prices.auction_house(conn, FOREVER, "Realm", "Horde")
+        for ah in (first, second):
+            prices.record_snapshot(conn, ah, "manual", NOON, [Observation(1, 50, NOON)])
+    real = merge.merge_house
+
+    def deadlocks(
+        conn: Connection, ah: int, today: date, *, commit: Callable[[], None] | None = None
+    ) -> merge.HouseMerge:
+        if ah == first:
+            raise exc.OperationalError("UPDATE", {}, Exception("deadlock detected\nDETAIL: ..."))
+        return real(conn, ah, today, commit=commit)
+
+    monkeypatch.setattr(merge, "merge_house", deadlocks)
+    merged = {m.auction_house_id: m for m in merge.run(database, FOREVER, today=TODAY)}
+    assert merged[first].error == "deadlock detected" and not merged[first].changed
+    assert merged[second].error is None and not merged[second].skipped
+    with database.begin() as conn:  # only the house merged has moved on
+        mp = schema.merge_progress
+        assert {first, second} & set(conn.execute(select(mp.c.auction_house_id)).scalars()) == {second}

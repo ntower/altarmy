@@ -164,7 +164,9 @@ def _merge(database: db.Database, run: jobs.Run) -> dict[str, dict[int, int]]:
         f"{observations} price observations stored."
     )
     for m in merged:
-        if not m.skipped:
+        if m.error:
+            run.say(f"House {m.auction_house_id} not merged ({m.error}): it is merged in full next time.")
+        elif not m.skipped:
             run.log(
                 f"Merged house {m.auction_house_id} ({m.days} days recomputed"
                 + (", changed" if m.changed else "")

@@ -49,7 +49,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import Connection, bindparam, func, select, update
+from sqlalchemy import Connection, bindparam, exc, func, select, update
 
 from . import db, jobs, prices, schema, snapshots, versions
 
@@ -90,6 +90,7 @@ class HouseMerge:
     skipped: bool = False  # nothing new since it was merged today: not merged
     days: int = 0  # the days whose daily figures were recomputed
     seconds: Mapping[str, float] = field(default_factory=dict, compare=False)  # per step (`jobs.Stopwatch`)
+    error: str | None = None  # why it wasn't merged (a deadlock): done again in full next time
 
 
 def houses(conn: Connection, game_version: str | None = None) -> list[int]:
@@ -121,8 +122,12 @@ def run(
     out = []
     for ah in ids:
         with database.connect() as conn:
-            out.append(merge_house(conn, ah, day, commit=conn.commit))
-            conn.commit()
+            try:
+                out.append(merge_house(conn, ah, day, commit=conn.commit))
+                conn.commit()
+            except exc.OperationalError as e:  # a deadlock with an upload or the feed: the others go on
+                conn.rollback()
+                out.append(HouseMerge(ah, False, error=str(e.orig).splitlines()[0]))
     return out
 
 
@@ -216,7 +221,8 @@ def merge_house(
             )
             .values(median=bindparam("m"), open=bindparam("o"), close=bindparam("c"))
         )
-        for chunk in _chunks(daily_updates):
+        # in key order, as every merge writes them, so two writers meet in one order
+        for chunk in _chunks(sorted(daily_updates, key=lambda u: (u["i"], u["d"]))):
             conn.execute(daily, chunk)
             commit()
     with watch.step("write current"):
@@ -225,7 +231,8 @@ def merge_house(
             .where(pc.c.auction_house_id == auction_house_id, pc.c.item_id == bindparam("b_item"))
             .values({column: bindparam(f"b_{column}") for column in _CURRENT[1:]})
         )
-        for chunk in _chunks([{f"b_{k}": v for k, v in u.items()} for u in updates]):
+        ordered = sorted(updates, key=lambda u: int(u["item"]))
+        for chunk in _chunks([{f"b_{k}": v for k, v in u.items()} for u in ordered]):
             conn.execute(current, chunk)
             commit()
 
