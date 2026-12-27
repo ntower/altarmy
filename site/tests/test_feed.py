@@ -503,6 +503,13 @@ def test_a_poll_records_each_mapped_house_and_asks_only_for_whats_new(database: 
         assert ah is not None and current(conn, ah)[BAR][0] == 200
 
 
+def test_a_poll_says_where_each_houses_time_went(database: db.Database) -> None:
+    client = FakeClient({111: [served(T0, auction(1, ORE, unit=64))], 114: [None]})
+    alliance, horde = poll(database, client)
+    assert {"fetch", "parse", "record", "state", "diff", "write current", "hourly"} <= set(alliance.seconds)
+    assert set(horde.seconds) == {"fetch"}  # nothing new: fetched, nothing more
+
+
 def test_a_neutral_house_is_only_archived_and_never_offered(database: db.Database) -> None:
     with_neutral = replace(NORMAL, blizzard_houses=(("Alliance", 111), (versions.NEUTRAL, 117)))
     client = FakeClient(
@@ -565,6 +572,7 @@ def test_the_feed_job_records_its_run_and_fails_when_every_house_did(
     cli.main(["--db", dbfile, "feed"])
     out = capsys.readouterr().out
     assert "Americas Normal Alliance (house 111): 1 items" in out
+    assert "Americas Normal Alliance (house 111) took fetch " in out
     assert "Americas Normal Horde (house 114): nothing new" in out
     failing = FakeClient({111: [blizzard.FeedError("x")], 114: [blizzard.FeedError("y")]})
     monkeypatch.setattr(blizzard, "from_env", lambda region: failing)

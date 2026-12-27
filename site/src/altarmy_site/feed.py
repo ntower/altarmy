@@ -25,12 +25,12 @@ from __future__ import annotations
 
 import gzip
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 
 from sqlalchemy import Connection, Table, func, select
 
-from . import archive, blizzard, book, db, prices, schema, snapshots
+from . import archive, blizzard, book, db, jobs, prices, schema, snapshots
 from .versions import NEUTRAL, GameVersion
 
 CLOSE = 1.25  # `match`: an item's cheapest prices within this factor of each other agree
@@ -72,6 +72,7 @@ class Polled:
     auction_house_id: int  # ours
     recorded: FeedRecorded | None = None  # None: nothing new since the last snapshot (or it failed)
     error: str | None = None  # why it could not be fetched or read
+    seconds: Mapping[str, float] = field(default_factory=dict, compare=False)  # per step (`jobs.Stopwatch`)
 
 
 def poll(
@@ -86,27 +87,34 @@ def poll(
         client = client_for(spec.api_region)
         for faction, house_id in spec.blizzard_houses:
             archive_only = faction == NEUTRAL
+            watch = jobs.Stopwatch()
             with database.begin() as conn:
                 ah = prices.auction_house(conn, version.key, spec.name, faction)
                 since = newest_snapshot_time(conn, ah) if archive_only else state_time(conn, ah)
-            polled = Polled(spec.name, faction, house_id, ah)
+            polled = Polled(spec.name, faction, house_id, ah, seconds=watch.seconds)
             try:
-                house = client.house(house_id, since)
+                with watch.step("fetch"):
+                    house = client.house(house_id, since)
                 if house is None:
                     out.append(polled)
                     continue
-                snap = snapshots.parse_blizzard(
-                    house.listings, t=house.t, realm=spec.name, faction=faction, commodities=house.commodities
-                )
+                with watch.step("parse"):
+                    snap = snapshots.parse_blizzard(
+                        house.listings,
+                        t=house.t,
+                        realm=spec.name,
+                        faction=faction,
+                        commodities=house.commodities,
+                    )
             except (blizzard.FeedError, ValueError) as e:
-                out.append(Polled(spec.name, faction, house_id, ah, error=str(e)))
+                out.append(replace(polled, error=str(e)))
                 continue
-            with database.begin() as conn:
+            with watch.step("record"), database.begin() as conn:  # the steps after it are its parts
                 if archive_only:
                     recorded = archive_snapshot(conn, ah, snap)
                 else:
-                    recorded = record_auction_snapshot(conn, ah, snap, version)
-            out.append(Polled(spec.name, faction, house_id, ah, recorded))
+                    recorded = record_auction_snapshot(conn, ah, snap, version, watch=watch)
+            out.append(replace(polled, recorded=recorded))
     return out
 
 
@@ -218,12 +226,19 @@ def _when(t: int) -> datetime:
 
 
 def record_auction_snapshot(
-    conn: Connection, auction_house_id: int, snap: snapshots.Snapshot, version: GameVersion
+    conn: Connection,
+    auction_house_id: int,
+    snap: snapshots.Snapshot,
+    version: GameVersion,
+    *,
+    watch: jobs.Stopwatch | None = None,
 ) -> FeedRecorded:
     """Store one hourly snapshot of the house (see the module docstring). The caller owns the transaction
-    and publishes the price signal when `moved`."""
+    and publishes the price signal when `moved`. `watch` adds up the seconds each step took."""
+    w = watch or jobs.Stopwatch()
     at = _when(snap.t)
-    before = load_state(conn, auction_house_id)
+    with w.step("state"):
+        before = load_state(conn, auction_house_id)
     with_buyout = len({a.item_id for a in snap.auctions if a.unit_price is not None})
     if snapshots.looks_partial(before, snap):
         snapshot_id = prices._insert_snapshot(
@@ -231,19 +246,26 @@ def record_auction_snapshot(
         )
         archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
         return FeedRecorded(with_buyout, 0, quarantined=True)
-    d = snapshots.diff(before, snap, version.buckets, version.snapshot_gap)
+    with w.step("diff"):
+        d = snapshots.diff(before, snap, version.buckets, version.snapshot_gap)
     if d.stale:
         return FeedRecorded(with_buyout, 0, stale=True)
 
     snapshot_id = prices._insert_snapshot(
         conn, auction_house_id, prices.BLIZZARD, at, with_buyout, None, None, "accepted", snap.build
     )
-    archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
-    moved = _record_book(conn, auction_house_id, snapshot_id, at, snapshots.ladders(snap))
+    with w.step("body"):
+        archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
+    with w.step("ladders"):
+        ladders = snapshots.ladders(snap)
+    moved = _record_book(conn, auction_house_id, snapshot_id, at, ladders, w)
     if d.follows:
-        _add_flows(conn, auction_house_id, at.date(), snapshots.flows(d))
-        _add_ends(conn, auction_house_id, at.date(), snapshots.end_counts(d))
-    _save_state(conn, auction_house_id, snapshot_id, d.state)
+        with w.step("flows"):
+            _add_flows(conn, auction_house_id, at.date(), snapshots.flows(d))
+        with w.step("ends"):
+            _add_ends(conn, auction_house_id, at.date(), snapshots.end_counts(d))
+    with w.step("save state"):
+        _save_state(conn, auction_house_id, snapshot_id, d.state)
     if moved:
         prices.bump_price_version(conn, auction_house_id)
     return FeedRecorded(with_buyout, moved, len(d.ended), len(d.posted), follows=d.follows)
@@ -255,15 +277,17 @@ def _record_book(
     snapshot_id: int,
     at: datetime,
     ladders: Mapping[int, book.Ladder],
+    watch: jobs.Stopwatch,
 ) -> int:
     """Write the snapshot's ladders as `record_book` writes a scan's, newest wins per item; the items whose
     price or listing changed."""
-    rows = prices._book_rows(conn, auction_house_id)
+    with watch.step("read current"):
+        rows = prices._book_rows(conn, auction_house_id)
+        vendor = prices.ask_caps(conn, auction_house_id, list(ladders))
     current: list[dict[str, object]] = []
     daily = []
     hours = {}
     moved = 0
-    vendor = prices.ask_caps(conn, auction_house_id, list(ladders))
     for item_id, ladder in sorted(ladders.items()):
         row = rows.get(item_id)
         if row is not None and row.seen_at > at:
@@ -305,15 +329,18 @@ def _record_book(
         )
         moved += 1
     shared = {"auction_house_id": auction_house_id, "seen_at": at, "snapshot_id": snapshot_id}
-    db.upsert(
-        conn,
-        schema.price_current,
-        [{**shared, **r} for r in current],
-        ["auction_house_id", "item_id"],
-        [*prices.BOOK_COLUMNS, *prices.EWMA_COLUMNS],
-    )
-    prices.record_daily_observations(conn, auction_house_id, daily)
-    prices.record_hours(conn, auction_house_id, at, hours)
+    with watch.step("write current"):
+        db.upsert(
+            conn,
+            schema.price_current,
+            [{**shared, **r} for r in current],
+            ["auction_house_id", "item_id"],
+            [*prices.BOOK_COLUMNS, *prices.EWMA_COLUMNS],
+        )
+    with watch.step("daily"):
+        prices.record_daily_observations(conn, auction_house_id, daily)
+    with watch.step("hourly"):
+        prices.record_hours(conn, auction_house_id, at, hours)
     return moved
 
 

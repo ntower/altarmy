@@ -470,9 +470,10 @@ def test_cli_migrate_prune_and_merge(tmp_path: Path, capsys: pytest.CaptureFixtu
     cli.main(["--db", dbfile, "prune"])
     assert "Nothing archived yet" in capsys.readouterr().out
     cli.main(["--db", dbfile, "merge"])
-    assert "Merged 31 auction houses of every game version (0 changed); 1 price observations stored." in (
-        capsys.readouterr().out
-    )
+    assert (
+        "Merged 31 auction houses of every game version (0 changed, 0 with nothing new); "
+        "1 price observations stored."
+    ) in (capsys.readouterr().out)
     database = db.Database(db.sqlite_url(dbfile))
     with database.begin() as conn:
         runs = jobs.recent(conn, FOREVER)

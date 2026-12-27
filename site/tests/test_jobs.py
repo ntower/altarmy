@@ -112,3 +112,17 @@ def test_late_is_twice_the_cadence(conn: Connection) -> None:
     assert jobs.late("merge", T0 - timedelta(hours=2, minutes=1), T0)
     assert not jobs.late("ingest", T0 - timedelta(hours=47), T0)
     assert set(jobs.CADENCE) == set(schema.JOBS) - {"ahledger"}  # gone; its old runs stay
+
+
+def test_a_stopwatch_adds_up_each_steps_seconds() -> None:
+    ticks = iter([0.0, 1.5, 2.0, 2.25, 10.0, 10.5])
+    watch = jobs.Stopwatch(clock=lambda: next(ticks))
+    with watch.step("fetch"):
+        pass
+    with watch.step("write"):
+        pass
+    with watch.step("fetch"):
+        pass
+    watch.add({"write": 1.0, "merge": 0.04})
+    assert watch.seconds == {"fetch": 2.0, "write": 1.25, "merge": 0.04}
+    assert watch.summary() == "fetch 2.0s, write 1.2s, merge 0.0s"

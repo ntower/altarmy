@@ -139,22 +139,37 @@ def cmd_prune(args: argparse.Namespace) -> None:
 
 def cmd_merge(args: argparse.Namespace) -> None:
     with jobs.recording(args.database, "merge") as run:
-        with args.database.begin() as conn:
-            changed = merge.merge(conn)
-            observations = merge.observation_count(conn)
-            moved = _price_versions(conn, [ah for ah, c in changed.items() if c])
-        run.say(
-            f"Merged {len(changed)} auction houses of every game version ({sum(changed.values())} changed); "
-            f"{observations} price observations stored."
-        )
-        if observations >= merge.PARTITION_AT:
-            run.warn(
-                f"price_observations has {observations} rows (limit {merge.PARTITION_AT}): "
-                "partition it by month.",
-                alert=merge.PARTITION_ALERT,
-                observations=observations,
-            )
+        moved = _merge(args.database, run)
         run.say(_signal(signals.from_env(), moved))
+
+
+def _merge(database: db.Database, run: jobs.Run) -> dict[str, dict[int, int]]:
+    """The merge of every version's auction houses (`merge.run`), said; the price versions of those that
+    changed, to signal."""
+    merged = merge.run(database)
+    with database.begin() as conn:
+        observations = merge.observation_count(conn)
+        moved = _price_versions(conn, [m.auction_house_id for m in merged if m.changed])
+    run.say(
+        f"Merged {len(merged)} auction houses of every game version "
+        f"({sum(m.changed for m in merged)} changed, {sum(m.skipped for m in merged)} with nothing new); "
+        f"{observations} price observations stored."
+    )
+    for m in merged:
+        if not m.skipped:
+            run.log(
+                f"Merged house {m.auction_house_id} ({m.days} days recomputed"
+                + (", changed" if m.changed else "")
+                + f"): {jobs.Stopwatch(seconds=dict(m.seconds)).summary()}"
+            )
+    if observations >= merge.PARTITION_AT:
+        run.warn(
+            f"price_observations has {observations} rows (limit {merge.PARTITION_AT}): "
+            "partition it by month.",
+            alert=merge.PARTITION_ALERT,
+            observations=observations,
+        )
+    return moved
 
 
 def cmd_feed_load(args: argparse.Namespace) -> None:
@@ -218,6 +233,8 @@ def cmd_feed(args: argparse.Namespace) -> None:
                     f"{where}: {got.items} items, {got.moved} moved, {got.ended} ended, {got.posted} posted"
                     + (" (stale)" if got.stale else " (held back: cut short)" if got.quarantined else "")
                 )
+            if p.seconds:
+                run.log(f"{where} took {jobs.Stopwatch(seconds=dict(p.seconds)).summary()}")
         moved = [p.auction_house_id for p in polled if p.recorded is not None and p.recorded.moved]
         with args.database.begin() as conn:
             versions_moved = _price_versions(conn, moved)

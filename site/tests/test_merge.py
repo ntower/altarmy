@@ -2,11 +2,13 @@ from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import Connection, select
 
-from altarmy_site import book, merge, prices, schema, store
+from altarmy_site import book, db, feed, merge, prices, schema, store
 from altarmy_site.auctionator import DayStats, ItemPrice
 from altarmy_site.prices import Observation
 
 from .conftest import FOREVER
+from .snapshot_fixtures import FOREVER as FEED_VERSION
+from .snapshot_fixtures import HOUR, T0, auction, snap
 
 TODAY = date(2026, 9, 24)
 NOON = datetime(2026, 9, 24, 12, 0, tzinfo=UTC)
@@ -228,3 +230,84 @@ def test_a_quarantined_snapshot_leaves_the_market_stamp_alone(conn: Connection) 
     assert store.market_stamp(conn, FOREVER, ah) == before
     prices.record_snapshot(conn, ah, "manual", NOON, [Observation(1, 60, NOON)])
     assert store.market_stamp(conn, FOREVER, ah) != before  # an accepted one moves it
+
+
+# --- what the merge redoes (`merge_progress`) ---------------------------------------------------------
+def merged_state(conn: Connection, ah: int) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    """Everything the merge writes for the house: its daily rows' figures and price_current's columns."""
+    pd, pc = schema.price_daily, schema.price_current
+    daily = conn.execute(
+        select(pd.c.item_id, pd.c.day, pd.c.median, pd.c.open, pd.c.close)
+        .where(pd.c.auction_house_id == ah)
+        .order_by(pd.c.item_id, pd.c.day)
+    ).all()
+    current = conn.execute(
+        select(pc.c.item_id, *(pc.c[c] for c in merge._CURRENT[1:]))
+        .where(pc.c.auction_house_id == ah)
+        .order_by(pc.c.item_id)
+    ).all()
+    return [tuple(r) for r in daily], [tuple(r) for r in current]
+
+
+def merged_alike(conn: Connection, ah: int, today: date) -> merge.HouseMerge:
+    """Merge the house as the hourly job does, and check a merge from scratch leaves exactly the same."""
+    done = merge.merge_house(conn, ah, today)
+    after = merged_state(conn, ah)
+    mp = schema.merge_progress
+    conn.execute(mp.delete().where(mp.c.auction_house_id == ah))
+    merge.merge_house(conn, ah, today)
+    assert merged_state(conn, ah) == after
+    return done
+
+
+def test_merging_only_what_moved_leaves_what_merging_everything_does(conn: Connection) -> None:
+    ore = 2770
+    ah = prices.auction_house(conn, FOREVER, "Normal", "Horde")
+    day = datetime.fromtimestamp(T0, UTC).date()
+
+    def snapshot(t: int, *units: tuple[int, int, str]) -> None:
+        auctions = [auction(n + 1, ore, unit=unit, left=left) for n, (unit, _, left) in enumerate(units)]
+        feed.record_auction_snapshot(conn, ah, snap(t, *auctions), FEED_VERSION)
+
+    snapshot(T0, (100, 1, "VERY_LONG"), (120, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
+    snapshot(T0 + HOUR, (120, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
+    first = merged_alike(conn, ah, day)
+    assert first.days == merge.LOOKBACK_DAYS  # the house's first merge redoes the window
+    nothing = merge.merge_house(conn, ah, day)
+    assert nothing.skipped and not nothing.changed  # nothing new: not merged
+
+    snapshot(T0 + 2 * HOUR, (130, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
+    assert merged_alike(conn, ah, day).days == 1  # today alone
+
+    # an Auctionator upload writes days of its history: the window is redone
+    three_ago, two_ago = day - timedelta(days=3), day - timedelta(days=2)
+    history = {three_ago: DayStats(140, 80, 4), two_ago: DayStats(200, 100, 2)}
+    prices.record_daily(conn, ah, {ore: ItemPrice(90, history)})
+    old_noon = datetime.combine(three_ago, NOON.timetz())
+    prices.record_snapshot(conn, ah, "auctionator", old_noon, [Observation(ore, 90, old_noon)])
+    assert merged_alike(conn, ah, day).days == merge.LOOKBACK_DAYS
+
+    # a hand-set price for a past day redoes that day alone
+    set_at = datetime.combine(two_ago, NOON.timetz())
+    prices.record_snapshot(conn, ah, "manual", set_at, [Observation(ore, 150, set_at)])
+    assert merged_alike(conn, ah, day).days == 1
+
+    # a new day: its snapshot's day is redone, and the 7-day columns follow
+    snapshot(T0 + 24 * HOUR, (300, 1, "VERY_LONG"))
+    assert merged_alike(conn, ah, day + timedelta(days=1)).days == 1
+    # the day after with nothing new still merges once (the windows moved), redoing no day
+    rolled = merged_alike(conn, ah, day + timedelta(days=2))
+    assert (rolled.skipped, rolled.days) == (False, 0)
+    assert merge.merge_house(conn, ah, day + timedelta(days=2)).skipped
+
+
+def test_the_hourly_merge_keeps_each_house_as_it_goes(database: db.Database) -> None:
+    with database.begin() as conn:
+        ah = prices.unnamed_auction_house(conn, FOREVER)
+        prices.record_snapshot(conn, ah, "manual", NOON, [Observation(1, 50, NOON)])
+    merged = {m.auction_house_id: m for m in merge.run(database, FOREVER, today=TODAY)}
+    assert not merged[ah].skipped and merged[ah].seconds  # it says where its time went
+    with database.begin() as conn:
+        mp = schema.merge_progress
+        assert conn.execute(select(mp.c.merged_day).where(mp.c.auction_house_id == ah)).scalar_one() == TODAY
+    assert all(m.skipped for m in merge.run(database, FOREVER, today=TODAY))  # every house is merged
