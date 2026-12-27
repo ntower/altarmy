@@ -125,7 +125,7 @@ def recording(database: db.Database, job: str, game_version: str | None = None) 
     except (OperationalError, ProgrammingError) as e:
         print(f"Not recording this run: {type(e).__name__}")
         run_id = None
-    age = process_age()
+    age = process_age() if os.environ.get("CLOUD_RUN_JOB") else None
     if age is not None:
         # the job's log only, not its summary
         print(f"Started {age:.1f}s after the process did (imports, the database, any migration).")
