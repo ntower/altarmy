@@ -17,8 +17,10 @@ house's state. No `price_observations`:
 (`RealmSpec.blizzard_houses`) fetched with `blizzard.Client` and recorded, each in a transaction of its own,
 so one house that fails leaves the others recorded.
 
-A neutral house (`versions.NEUTRAL`, kept for history alone) is only archived (`archive_snapshot`): its
-snapshot row and auctions, which the prune writes to the archive and then drops. None of the tables above.
+Every snapshot's auctions go straight to the archive (`archive.put_house_snapshot`) before it is recorded;
+only when there is no archive, or writing there fails, are they kept in `snapshot_bodies` until the prune
+writes them out. A neutral house (`versions.NEUTRAL`, kept for history alone) is only archived
+(`archive_snapshot`): its snapshot row and its auctions. None of the tables above.
 """
 
 from __future__ import annotations
@@ -72,14 +74,24 @@ class Polled:
     auction_house_id: int  # ours
     recorded: FeedRecorded | None = None  # None: nothing new since the last snapshot (or it failed)
     error: str | None = None  # why it could not be fetched or read
+    warning: str | None = (
+        None  # recorded, but not written to the archive's bucket (its auctions kept instead)
+    )
     seconds: Mapping[str, float] = field(default_factory=dict, compare=False)  # per step (`jobs.Stopwatch`)
 
 
 def poll(
-    database: db.Database, version: GameVersion, client_for: Callable[[str], blizzard.Client]
+    database: db.Database,
+    version: GameVersion,
+    client_for: Callable[[str], blizzard.Client],
+    sink: archive.Sink | None = None,
 ) -> list[Polled]:
     """Fetch and record every open fixed realm's mapped houses (see the module docstring); `client_for`
-    gives the API client of a region ("us"). A house that can't be fetched or read is a `Polled.error`."""
+    gives the API client of a region ("us"). A house that can't be fetched or read is a `Polled.error`.
+
+    Each snapshot's auctions go straight to `sink`, the archive (`archive.house_snapshot_name`, as the writ
+    feed's), before anything is recorded; without a sink, or when writing there fails (a `Polled.warning`),
+    they are kept in `snapshot_bodies` instead, which the prune's `archive.run_auctions` writes out."""
     out: list[Polled] = []
     for spec in version.realms:
         if not spec.open or not spec.blizzard_houses or not spec.api_region:
@@ -109,12 +121,23 @@ def poll(
             except (blizzard.FeedError, ValueError) as e:
                 out.append(replace(polled, error=str(e)))
                 continue
+            archived, warning = False, None
+            if sink is not None:
+                name = archive.house_snapshot_name(version.key, spec.api_region, house_id, snap.t)
+                try:
+                    with watch.step("archive"):
+                        archive.put_house_snapshot(sink, name, snap)
+                    archived = True
+                except Exception as e:  # whatever the bucket's library raises: kept for the prune instead
+                    warning = f"not archived to the bucket ({type(e).__name__}: {e}): kept for the prune"
             with watch.step("record"), database.begin() as conn:  # the steps after it are its parts
                 if archive_only:
-                    recorded = archive_snapshot(conn, ah, snap)
+                    recorded = archive_snapshot(conn, ah, snap, archived=archived)
                 else:
-                    recorded = record_auction_snapshot(conn, ah, snap, version, watch=watch)
-            out.append(replace(polled, recorded=recorded))
+                    recorded = record_auction_snapshot(
+                        conn, ah, snap, version, archived=archived, watch=watch
+                    )
+            out.append(replace(polled, recorded=recorded, warning=warning))
     return out
 
 
@@ -127,9 +150,12 @@ def newest_snapshot_time(conn: Connection, auction_house_id: int) -> int | None:
     return None if found is None else int(db.utc(found).timestamp())
 
 
-def archive_snapshot(conn: Connection, auction_house_id: int, snap: snapshots.Snapshot) -> FeedRecorded:
-    """Keep one hourly snapshot of a house for the archive alone: its snapshot row and auctions, nothing
-    derived (no prices, hours, sales, ends or state). One no newer than the house's newest is stale."""
+def archive_snapshot(
+    conn: Connection, auction_house_id: int, snap: snapshots.Snapshot, *, archived: bool = False
+) -> FeedRecorded:
+    """Keep one hourly snapshot of a house for the archive alone: its snapshot row and, unless `archived`
+    (its auctions are in the archive already), its auctions; nothing derived (no prices, hours, sales, ends
+    or state). One no newer than the house's newest is stale."""
     with_buyout = len({a.item_id for a in snap.auctions if a.unit_price is not None})
     newest = newest_snapshot_time(conn, auction_house_id)
     if newest is not None and snap.t <= newest:
@@ -145,7 +171,8 @@ def archive_snapshot(conn: Connection, auction_house_id: int, snap: snapshots.Sn
         "accepted",
         snap.build,
     )
-    archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
+    if not archived:
+        archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
     return FeedRecorded(with_buyout, 0)
 
 
@@ -231,10 +258,12 @@ def record_auction_snapshot(
     snap: snapshots.Snapshot,
     version: GameVersion,
     *,
+    archived: bool = False,
     watch: jobs.Stopwatch | None = None,
 ) -> FeedRecorded:
     """Store one hourly snapshot of the house (see the module docstring). The caller owns the transaction
-    and publishes the price signal when `moved`. `watch` adds up the seconds each step took."""
+    and publishes the price signal when `moved`. Its auctions are kept for the archive (`snapshot_bodies`)
+    unless `archived`: written there already. `watch` adds up the seconds each step took."""
     w = watch or jobs.Stopwatch()
     at = _when(snap.t)
     with w.step("state"):
@@ -244,7 +273,8 @@ def record_auction_snapshot(
         snapshot_id = prices._insert_snapshot(
             conn, auction_house_id, prices.BLIZZARD, at, with_buyout, None, None, "quarantined", snap.build
         )
-        archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
+        if not archived:
+            archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
         return FeedRecorded(with_buyout, 0, quarantined=True)
     with w.step("diff"):
         d = snapshots.diff(before, snap, version.buckets, version.snapshot_gap)
@@ -254,8 +284,9 @@ def record_auction_snapshot(
     snapshot_id = prices._insert_snapshot(
         conn, auction_house_id, prices.BLIZZARD, at, with_buyout, None, None, "accepted", snap.build
     )
-    with w.step("body"):
-        archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
+    if not archived:
+        with w.step("body"):
+            archive.save_body(conn, snapshot_id, "auctions", archive.encode_auctions(snap))
     with w.step("ladders"):
         ladders = snapshots.ladders(snap)
     moved = _record_book(conn, auction_house_id, snapshot_id, at, ladders, w)

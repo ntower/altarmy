@@ -322,4 +322,4 @@ def test_the_feed_job_collects_the_writ_houses_after_its_own(
     assert "Writs us house 120 (Horde Auction House): 1 writ items of 1 auctions" in out
     assert "Writs eu house 114 (Horde Auction House): 1 writ items of 1 auctions" in out
     assert "Writs kr: auctions: 403" in out and "writ-house-failed" not in out
-    assert len(list((tmp_path / "bucket").rglob("*.gz"))) == 2
+    assert len(list((tmp_path / "bucket").rglob("*.gz"))) == 3  # and the house the feed processes in full

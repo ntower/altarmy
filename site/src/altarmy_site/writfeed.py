@@ -4,9 +4,9 @@ far as the Writ route planner needs it (`writprices`).
 The houses of `versions.BLIZZARD_HOUSES` are processed in full by `feed.poll`, hundreds of MB of database
 each. Every other house takes this way instead, right after it in the same hourly job:
 
-- its whole snapshot goes straight to the archive (`raw_name`: one gzipped file per house and hour, lines of
-  `id,item,quantity,unit_price,bid,time_left`, as `archive.encode_auctions` writes them), never through the
-  database;
+- its whole snapshot goes straight to the archive (`archive.house_snapshot_name`: one gzipped file per house
+  and hour, lines of `id,item,quantity,unit_price,bid,time_left`, as `archive.encode_auctions` writes them),
+  never through the database, as `feed.poll` writes the houses it processes in full;
 - the database keeps the writ items' ladders of the newest snapshot alone, one row per house (`writ_houses`).
 
 Houses are found by asking each region for its list, not from a table of ours, so a new ruleset's are
@@ -17,12 +17,10 @@ house id, since whose a house is may be a guess (`versions.WRIT_HOUSES`).
 from __future__ import annotations
 
 import gzip
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 from sqlalchemy import Connection, select
 
@@ -136,19 +134,6 @@ def record(
 
 
 # --- the archive ------------------------------------------------------------------------------------
-def raw_name(game_version: str, region: str, house_id: int, t: int) -> str:
-    """The snapshot's file in the archive."""
-    at = datetime.fromtimestamp(t, UTC)
-    return f"houses/{game_version}/{region}/{house_id}/{at:%Y/%m/%d}/{at:%Y-%m-%dT%H%M%SZ}.csv.gz"
-
-
-def _archive(sink: archive.Sink, name: str, snap: snapshots.Snapshot) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "auctions.csv.gz"
-        path.write_bytes(archive.encode_auctions(snap))
-        sink.put(name, path)
-
-
 # --- the hourly poll --------------------------------------------------------------------------------
 def poll(
     database: db.Database,
@@ -208,7 +193,9 @@ def poll(
         error = None
         if sink is not None:
             try:
-                _archive(sink, raw_name(version.key, region, house_id, snap.t), snap)
+                archive.put_house_snapshot(
+                    sink, archive.house_snapshot_name(version.key, region, house_id, snap.t), snap
+                )
             except Exception as e:  # whatever the bucket's library raises: the prices are still worth keeping
                 error = f"not archived: {type(e).__name__}: {e}"
         with database.begin() as conn:

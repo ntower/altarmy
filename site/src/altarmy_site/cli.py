@@ -215,8 +215,13 @@ def cmd_feed(args: argparse.Namespace) -> None:
     version = _version(args)
     with jobs.recording(args.database, "feed", version.key) as run:
         clients: dict[str, blizzard.Client] = {}
+        sink = archive.sink_for(args.archive) if args.archive else None
+        if sink is None:
+            run.say(
+                "No archive given: the snapshots' auctions are kept for the prune, the writ houses' not kept."
+            )
         polled = feed.poll(
-            args.database, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r))
+            args.database, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r)), sink
         )
         if not polled:
             run.say(f"No {version.key} auction house is mapped to Blizzard's (versions.BLIZZARD_HOUSES).")
@@ -233,13 +238,17 @@ def cmd_feed(args: argparse.Namespace) -> None:
                     f"{where}: {got.items} items, {got.moved} moved, {got.ended} ended, {got.posted} posted"
                     + (" (stale)" if got.stale else " (held back: cut short)" if got.quarantined else "")
                 )
+            if p.warning is not None:
+                run.warn(f"{where}: {p.warning}", alert=feed.FEED_ALERT, house=p.house_id)
             if p.seconds:
                 run.log(f"{where} took {jobs.Stopwatch(seconds=dict(p.seconds)).summary()}")
         moved = [p.auction_house_id for p in polled if p.recorded is not None and p.recorded.moved]
         with args.database.begin() as conn:
             versions_moved = _price_versions(conn, moved)
         run.say(_signal(signals.from_env(), versions_moved))
-        _writ_feed(args, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r)), run)
+        _writ_feed(
+            args, version, lambda r: clients.get(r) or clients.setdefault(r, _feed_client(r)), sink, run
+        )
         if all(p.error is not None for p in polled):
             sys.exit(f"Every one of the {len(polled)} auction houses failed.")
 
@@ -248,6 +257,7 @@ def _writ_feed(
     args: argparse.Namespace,
     version: GameVersion,
     client_for: Callable[[str], blizzard.Client],
+    sink: archive.Sink | None,
     run: jobs.Run,
 ) -> None:
     """The rest of the hourly feed: the writ items of every other house (`writfeed.poll`)."""
@@ -256,9 +266,6 @@ def _writ_feed(
     if not wanted:
         run.say(f"No {version.key} writs loaded (ingest first): no writ houses collected.")
         return
-    sink = archive.sink_for(args.archive) if args.archive else None
-    if sink is None:
-        run.say("No archive given: the writ houses' auctions are not kept.")
     for p in writfeed.poll(args.database, version, client_for, wanted, sink):
         where = f"Writs {p.region} house {p.house_id} ({p.name})" if p.house_id else f"Writs {p.region}"
         if p.items is not None:

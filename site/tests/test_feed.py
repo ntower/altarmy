@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import Connection, select
 
 from altarmy_site import (
+    archive,
     blizzard,
     book,
     cli,
@@ -508,6 +509,52 @@ def test_a_poll_says_where_each_houses_time_went(database: db.Database) -> None:
     alliance, horde = poll(database, client)
     assert {"fetch", "parse", "record", "state", "diff", "write current", "hourly"} <= set(alliance.seconds)
     assert set(horde.seconds) == {"fetch"}  # nothing new: fetched, nothing more
+
+
+class Kept:
+    """An archive sink keeping what it is given, by name; failing when told to."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.fail = fail
+        self.files: dict[str, bytes] = {}
+
+    def put(self, name: str, path: Path) -> None:
+        if self.fail:
+            raise OSError("bucket unreachable")
+        self.files[name] = path.read_bytes()
+
+
+def bodies_kept(database: db.Database) -> int:
+    with database.begin() as conn:
+        return len(conn.execute(select(schema.snapshot_bodies.c.snapshot_id)).all())
+
+
+def test_snapshots_go_straight_to_the_archive_never_through_the_database(database: db.Database) -> None:
+    with_neutral = replace(NORMAL, blizzard_houses=(("Alliance", 111), (versions.NEUTRAL, 117)))
+    client = FakeClient(
+        {111: [served(T0, auction(1, ORE, unit=64))], 117: [served(T0, auction(2, ORE, unit=80))]}
+    )
+    sink = Kept()
+    version = replace(FOREVER, realms=(with_neutral,))
+    alliance, neutral = feed.poll(database, version, lambda region: cast(blizzard.Client, client), sink)
+    assert sorted(sink.files) == [
+        "houses/forever/us/111/2025/11/04/2025-11-04T120000Z.csv.gz",  # by Blizzard's region and house
+        "houses/forever/us/117/2025/11/04/2025-11-04T120000Z.csv.gz",
+    ]
+    name = "houses/forever/us/111/2025/11/04/2025-11-04T120000Z.csv.gz"
+    assert archive.decode_auctions(sink.files[name]) == [[1, ORE, 1, 64, None, "LONG"]]
+    assert alliance.recorded is not None and neutral.recorded is not None
+    assert (alliance.warning, neutral.warning) == (None, None)
+    assert bodies_kept(database) == 0
+
+
+def test_a_snapshot_the_archive_refuses_is_kept_for_the_prune(database: db.Database) -> None:
+    client = FakeClient({111: [served(T0, auction(1, ORE, unit=64))], 114: [None]})
+    version = replace(FOREVER, realms=(NORMAL,))
+    alliance, _ = feed.poll(database, version, lambda region: cast(blizzard.Client, client), Kept(fail=True))
+    assert alliance.recorded is not None and alliance.error is None  # recorded all the same
+    assert alliance.warning is not None and "bucket unreachable" in alliance.warning
+    assert bodies_kept(database) == 1  # archive.run_auctions writes it out
 
 
 def test_a_neutral_house_is_only_archived_and_never_offered(database: db.Database) -> None:
