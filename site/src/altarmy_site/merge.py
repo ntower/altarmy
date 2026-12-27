@@ -6,9 +6,9 @@ For every item with `price_daily` rows in the last LOOKBACK_DAYS days:
 - `price_daily.median`: the median of that day's Auctionator low and high plus the price in every accepted
   snapshot scanned that (UTC) day, each clamped to the day's low..high.
 - `price_current.median_7d`: the median of the item's daily medians on its latest SAMPLE_DAYS days with
-  data (one sample per day, so a busy day doesn't outweigh the rest); `avail_7d` the median of those days'
-  availability; `scans_7d` how many days that was. Latest days with data rather than the last 7 calendar
-  days: one player scans every few days, and a lone overpriced listing must not be the only sample.
+  data (one sample per day, so a busy day doesn't outweigh the rest); `scans_7d` how many days that was.
+  Latest days with data rather than the last 7 calendar days: one player scans every few days, and a lone
+  overpriced listing must not be the only sample.
 
 A snapshot's price is its market price where it has one (an Alt Army scan: the price a little way into
 the listed units), else its minimum buyout.
@@ -21,13 +21,10 @@ From the hourly snapshots (`feed.py`), over the last FEED_DAYS days:
 
 - `price_daily.open`/`close`: the market price in the day's first and last hour (`price_hourly`), whose
   market prices are also the day's samples where it has no observations (the snapshots write none).
-- `ttl_hours`: the hours by which half the auctions sell (`snapshots.km_median` over `auction_ends_hours`
-  and the auctions still live in `auction_state`); `sell_through` the share of auctions that sold rather
-  than ran out; `stacks` the same per stack size.
-- `resolved_2d`/`resolved_days`: the auctions that ended (sold, won or ran out; for a day of addon scans
-  alone, the units bought and cancelled) over today and yesterday, and the days with RESOLVED_MIN of
-  them. They open the item's auction figures (`gate`): `normal` with NORMAL_DAYS such days, else
-  `launch` in a house's first LAUNCH_DAYS days with RESOLVED_MIN over the two days.
+- `resolved_2d`: the auctions that ended (sold, won or ran out, from `price_sales_daily`; for a day of
+  addon scans alone, the units bought and cancelled) over today and yesterday. With the days of the window
+  with RESOLVED_MIN of them they open the item's auction figures (`gate`): `normal` with NORMAL_DAYS such
+  days, else `launch` in a house's first LAUNCH_DAYS days with RESOLVED_MIN over the two days.
 
 Items without a day in the lookback get NULLs. A merge that changed anything bumps
 `auction_houses.price_version`, which moves `store.market_stamp`, so every instance's cached market is
@@ -37,8 +34,10 @@ The merge redoes only what moved (`merge_progress`: the newest accepted snapshot
 merged for). A house with no snapshot accepted since it was merged today is skipped; otherwise the daily
 figures are recomputed only for the days the new snapshots were scanned on (every day of the window on its
 first merge, after an Auctionator upload, which writes days of its history, and for a day with no median
-yet), the other days' stored medians feeding the 7-day columns, which are recomputed whenever the house is
-merged. `run` merges each house in a transaction of its own, so its locks are held only while it is merged.
+yet). The 7-day columns are an item's earlier days (`Week`) and today (`Today`) put together (`finish`):
+the day's first merge of a house reads every day of the windows and keeps the earlier days' part in
+`merge_base`; the merges after it that day read today's rows alone, unless new snapshots fall on an earlier
+day, which reads every day again. `run` commits as it goes, so a house's locks are held only briefly.
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ from typing import Any
 
 from sqlalchemy import Connection, bindparam, exc, func, select, update
 
-from . import db, jobs, prices, schema, snapshots, versions
+from . import db, jobs, prices, schema, versions
 
 SAMPLE_DAYS = 7  # the latest days with data that make an item's median
 LOOKBACK_DAYS = 30  # how far back those days may be
@@ -62,16 +61,14 @@ MIN_SALES = prices.MIN_SALES  # fewer units sold than this say nothing of a pric
 PARTITION_AT = 5_000_000
 PARTITION_ALERT = "partition-observations"
 
-FEED_DAYS = 7  # the days of ended auctions that time to sell and sell-through are from
+FEED_DAYS = 7  # the days of ended auctions whose counts open the gate
 RESOLVED_MIN = 20  # ended auctions in a day (or two, at launch) that open an item's auction figures
 NORMAL_DAYS = 2  # ... on this many days of the last week
 LAUNCH_DAYS = prices.LAUNCH_DAYS  # a house's first days, when two days with RESOLVED_MIN are enough
 
-Stats = tuple[int | None, int | None, int | None]  # median_7d, avail_7d, scans_7d
-# ttl_hours, sell_through, stacks, resolved_2d, resolved_days, gate
-Feed = tuple[float | None, float | None, str | None, int | None, int | None, str | None]
-NO_FEED: Feed = (None, None, None, None, None, None)
-Sales = tuple[int | None, float | None, int | None]  # sale_price, sale_rate, sold_pairs_7d
+SalesDay = tuple[int, int]  # a day's average sale price and units sold
+# median_7d, scans_7d, sale_price, sale_rate, sold_pairs_7d, resolved_2d, gate: price_current's merge columns
+Current = tuple[int | None, int | None, int | None, float | None, int | None, int | None, str | None]
 
 
 def median(values: Sequence[int]) -> int:
@@ -89,8 +86,54 @@ class HouseMerge:
     changed: bool  # anything moved (its price version was bumped)
     skipped: bool = False  # nothing new since it was merged today: not merged
     days: int = 0  # the days whose daily figures were recomputed
+    full: bool = False  # the 7-day columns were worked out from every day, not from `merge_base` and today
     seconds: Mapping[str, float] = field(default_factory=dict, compare=False)  # per step (`jobs.Stopwatch`)
     error: str | None = None  # why it wasn't merged (a deadlock): done again in full next time
+
+
+@dataclass
+class Week:
+    """What an item's days before today add to its 7-day columns (a `merge_base` row)."""
+
+    medians: list[int] = field(default_factory=list)  # its latest daily medians, newest first
+    sold: list[SalesDay] = field(default_factory=list)  # each day of the sales window it sold on
+    pairs: int = 0  # the pairs of scans those sales were seen in
+    sales_rows: bool = False  # any sales row in the feed's window
+    busy_days: int = 0  # days with RESOLVED_MIN auctions ended
+    yesterday: int = 0  # the auctions that ended the day before
+
+
+@dataclass
+class Today:
+    """What an item's day being merged adds."""
+
+    median: int | None = None
+    sold: SalesDay | None = None
+    pairs: int = 0
+    sales_row: bool = False
+    resolved: int = 0
+
+
+def finish(week: Week, today: Today, launch: bool) -> Current:
+    """The item's 7-day columns from its earlier days and today: whichever way they were read, so a merge
+    from `merge_base` and one from every day agree."""
+    latest = ([today.median] if today.median is not None else [])[:SAMPLE_DAYS] + week.medians
+    latest = latest[:SAMPLE_DAYS]
+    sold = week.sold + ([today.sold] if today.sold is not None else [])
+    units = sum(u for _, u in sold)
+    recent = today.resolved + week.yesterday
+    days = week.busy_days + (today.resolved >= RESOLVED_MIN)
+    rows = week.sales_rows or today.sales_row
+    gate = "normal" if days >= NORMAL_DAYS else "launch" if launch and recent >= RESOLVED_MIN else None
+    return (
+        median(latest) if latest else None,
+        len(latest) or None,
+        (_middle(sold) if units >= MIN_SALES else None) if sold else None,
+        units / SALES_DAYS if sold else None,
+        week.pairs + today.pairs if sold else None,
+        recent if rows else None,
+        gate if rows else None,
+    )
 
 
 def houses(conn: Connection, game_version: str | None = None) -> list[int]:
@@ -113,9 +156,9 @@ def merge(conn: Connection, game_version: str | None = None, *, today: date | No
 def run(
     database: db.Database, game_version: str | None = None, *, today: date | None = None
 ) -> list[HouseMerge]:
-    """The hourly merge: every auction house of `game_version` (else of every version), each in a
-    transaction of its own, so a house's locks are held only while it is merged and every house merged is
-    kept whatever happens to the next."""
+    """The hourly merge: every auction house of `game_version` (else of every version), each on a
+    connection of its own committing as it goes (`merge_house`), so every house merged is kept whatever
+    happens to the next."""
     day = today or db.utcnow().date()
     with database.begin() as conn:
         ids = houses(conn, game_version)
@@ -136,12 +179,22 @@ def merge_auction_house(conn: Connection, auction_house_id: int, today: date) ->
     return merge_house(conn, auction_house_id, today).changed
 
 
+@dataclass(frozen=True)
+class Progress:
+    snapshot_id: int  # the newest accepted snapshot merged
+    merged_day: date  # the day it was merged for
+    base_day: date | None  # the day its `merge_base` rows were built for; None: they aren't whole
+
+
 def merge_house(
     conn: Connection, auction_house_id: int, today: date, *, commit: Callable[[], None] | None = None
 ) -> HouseMerge:
     """Recompute the auction house's daily medians and 7-day columns, as far as anything new calls for:
     nothing when no snapshot was accepted since it was merged today; else the daily figures of the days the
-    new snapshots fall on (`_dirty_days`) and the 7-day columns.
+    new snapshots fall on (`_dirty_days`) and the 7-day columns. Those come from today's rows and the
+    house's `merge_base`, what its earlier days add, which the day's first merge builds from every day of
+    the windows (as does any merge whose new snapshots fall on an earlier day: a late scan, an Auctionator
+    upload), so within a day only that day's rows are read.
 
     Everything is read first; then the rows that moved are written `WRITE_CHUNK` at a time, `commit` called
     after each chunk (`run` commits; a caller owning the transaction passes none), so an upload to the house
@@ -152,19 +205,34 @@ def merge_house(
     with watch.step("progress"):
         progress = _progress(conn, auction_house_id)
         newest = _newest_snapshot(conn, auction_house_id)
-    if progress is not None and progress[1] == today and (newest is None or newest <= progress[0]):
+    if (
+        progress is not None
+        and progress.merged_day == today
+        and (newest is None or newest <= progress.snapshot_id)
+    ):
         return HouseMerge(auction_house_id, False, skipped=True, seconds=watch.seconds)
     start = today - timedelta(days=LOOKBACK_DAYS - 1)
     pd, pc = schema.price_daily, schema.price_current
+    with watch.step("dirty"):
+        dirty = _dirty_days(
+            conn, auction_house_id, None if progress is None else progress.snapshot_id, start, today
+        )
+    full = progress is None or progress.base_day != today or any(d < today for d in dirty)
+    first = start if full else today
     with watch.step("days"):
-        days = conn.execute(
-            select(pd.c.item_id, pd.c.day, pd.c.low, pd.c.high, pd.c.available, pd.c.median)
-            .add_columns(pd.c.open, pd.c.close)
-            .where(pd.c.auction_house_id == auction_house_id, pd.c.day >= start, pd.c.day <= today)
+        # every day's stored median (only today's, from merge_base); then all of the days to recompute
+        stored = conn.execute(
+            select(pd.c.item_id, pd.c.day, pd.c.median).where(
+                pd.c.auction_house_id == auction_house_id, pd.c.day >= first, pd.c.day <= today
+            )
         ).all()
-        dirty = _dirty_days(conn, auction_house_id, None if progress is None else progress[0], start, today)
         # a day never merged (no median stored) is recomputed whatever said so
-        dirty |= {r.day for r in days if r.median is None}
+        dirty |= {r.day for r in stored if r.median is None}
+        redo = conn.execute(
+            select(pd.c.item_id, pd.c.day, pd.c.low, pd.c.high, pd.c.median, pd.c.open, pd.c.close).where(
+                pd.c.auction_house_id == auction_house_id, pd.c.day.in_(sorted(dirty))
+            )
+        ).all()
     with watch.step("samples"):
         samples = _scan_samples(conn, auction_house_id, start, today, dirty)
     with watch.step("hours"):
@@ -173,44 +241,47 @@ def merge_house(
             if key not in samples:
                 samples[key] = [h.market for h in day_hours.values()]
 
-    daily_updates = []
-    # (day, daily median, available)
-    per_item: dict[int, list[tuple[date, int, int | None]]] = defaultdict(list)
-    for r in days:
+    medians: dict[int, list[tuple[date, int]]] = defaultdict(list)  # per item, (day, daily median)
+    for r in stored:
         if r.day not in dirty:
-            per_item[r.item_id].append((r.day, r.median, r.available))
-            continue
-        clamped = [min(max(p, r.low), r.high) for p in samples.get((r.item_id, r.day), ())]
-        m = median([r.low, r.high, *clamped])
-        per_item[r.item_id].append((r.day, m, r.available))
-        slots = hours.get((r.item_id, r.day))
-        opened, closed = (r.open, r.close)
+            medians[r.item_id].append((r.day, r.median))
+    daily_updates = []
+    for d in redo:
+        clamped = [min(max(p, d.low), d.high) for p in samples.get((d.item_id, d.day), ())]
+        m = median([d.low, d.high, *clamped])
+        medians[d.item_id].append((d.day, m))
+        slots = hours.get((d.item_id, d.day))
+        opened, closed = (d.open, d.close)
         if slots:
             opened, closed = slots[min(slots)].market, slots[max(slots)].market
-        if (m, opened, closed) != (r.median, r.open, r.close):
-            daily_updates.append({"i": r.item_id, "d": r.day, "m": m, "o": opened, "c": closed})
+        if (m, opened, closed) != (d.median, d.open, d.close):
+            daily_updates.append({"i": d.item_id, "d": d.day, "m": m, "o": opened, "c": closed})
+
+    todays: dict[int, Today] = defaultdict(Today)
+    weeks: dict[int, Week] = defaultdict(Week)
+    for item_id, days in medians.items():
+        for day, m in sorted(days, reverse=True):
+            if day == today:
+                todays[item_id].median = m
+            elif len(weeks[item_id].medians) < SAMPLE_DAYS:
+                weeks[item_id].medians.append(m)
     with watch.step("sales"):
-        sold = _sales(conn, auction_house_id, today)
-    with watch.step("feed"):
-        fed = _feed(conn, auction_house_id, today)
-    # one update per item whatever moved, so a row is rewritten once
-    updates = []
+        _sales_rows(conn, auction_house_id, today, full, todays, weeks)
+    if not full:
+        with watch.step("base"):
+            weeks = _load_base(conn, auction_house_id)
+    launch = prices.in_launch(conn, auction_house_id, today)
+    updates = []  # one per item whatever moved, so a row is rewritten once
     with watch.step("current"):
         for r in conn.execute(
-            select(pc.c.item_id, pc.c.median_7d, pc.c.avail_7d, pc.c.scans_7d)
-            .add_columns(pc.c.sale_price, pc.c.sale_rate, pc.c.sold_pairs_7d)
-            .add_columns(pc.c.ttl_hours, pc.c.sell_through, pc.c.stacks, pc.c.resolved_2d, pc.c.resolved_days)
-            .add_columns(pc.c.gate)
+            select(pc.c.item_id, *(pc.c[c] for c in _CURRENT[1:]))
             .where(pc.c.auction_house_id == auction_house_id)
             .order_by(pc.c.item_id)  # the order every merge writes them in
         ):
-            now = (
-                *_stats(per_item.get(r.item_id, [])),
-                *sold.get(r.item_id, (None, None, None)),
-                *fed.get(r.item_id, NO_FEED),
-            )
+            now = finish(weeks.get(r.item_id, NO_WEEK), todays.get(r.item_id, NO_DAY), launch)
             if now != tuple(r[1:]):
                 updates.append(dict(zip(_CURRENT, (r.item_id, *now), strict=True)))
+
     commit()  # the reads' transaction ends here: it held no row locks, but nothing written waits on it
     with watch.step("write daily"):
         daily = (
@@ -235,14 +306,20 @@ def merge_house(
         for chunk in _chunks([{f"b_{k}": v for k, v in u.items()} for u in updates]):
             conn.execute(current, chunk)
             commit()
+    if full:
+        with watch.step("write base"):
+            _save_base(conn, auction_house_id, weeks, commit)
 
     changed = bool(daily_updates or updates)
     if changed:
         prices.bump_price_version(conn, auction_house_id)
     with watch.step("progress"):
-        _set_progress(conn, auction_house_id, newest if newest is not None else 0, today)
-    return HouseMerge(auction_house_id, changed, days=len(dirty), seconds=watch.seconds)
+        _set_progress(conn, auction_house_id, newest if newest is not None else 0, today, today)
+    return HouseMerge(auction_house_id, changed, days=len(dirty), full=full, seconds=watch.seconds)
 
+
+NO_WEEK = Week()
+NO_DAY = Today()
 
 # rows written per transaction (`merge_house`)
 WRITE_CHUNK = 1000
@@ -253,34 +330,119 @@ def _chunks(rows: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
         yield rows[i : i + WRITE_CHUNK]
 
 
-# price_current's columns the merge keeps, after the item (in the order merge_house reads them)
+# price_current's columns the merge keeps, after the item (in the order `finish` gives them)
 _CURRENT = (
     "item",
     "median_7d",
-    "avail_7d",
     "scans_7d",
     "sale_price",
     "sale_rate",
     "sold_pairs_7d",
-    "ttl_hours",
-    "sell_through",
-    "stacks",
     "resolved_2d",
-    "resolved_days",
     "gate",
 )
 
 
-def _progress(conn: Connection, auction_house_id: int) -> tuple[int, date] | None:
-    """(the newest snapshot id merged, the day merged for) of the house; None before its first merge."""
+def _sales_rows(
+    conn: Connection,
+    auction_house_id: int,
+    today: date,
+    full: bool,
+    todays: dict[int, Today],
+    weeks: dict[int, Week],
+) -> None:
+    """Add the house's `price_sales_daily` rows to `todays`, and with `full` its earlier days in the sales
+    and feed windows to `weeks`."""
+    t = schema.price_sales_daily
+    back = max(SALES_DAYS, FEED_DAYS) if full else 1
+    for r in conn.execute(
+        select(t.c.item_id, t.c.day, t.c.units, t.c.copper, t.c.pairs, t.c.cancelled)
+        .add_columns(t.c.auctions_sold, t.c.bid_sold, t.c.expired, t.c.posted, t.c.relisted, t.c.ambiguous)
+        .where(
+            t.c.auction_house_id == auction_house_id,
+            t.c.day > today - timedelta(days=back),
+            t.c.day <= today,
+        )
+    ):
+        ended = r.auctions_sold + r.bid_sold + r.expired
+        counted = ended + r.posted + r.relisted + r.ambiguous
+        resolved = ended if counted else r.units + r.cancelled
+        sold = (r.copper // r.units, r.units) if r.units > 0 else None
+        if r.day == today:
+            day = todays[r.item_id]
+            day.sales_row, day.resolved, day.sold = True, resolved, sold
+            day.pairs = r.pairs if sold else 0
+            continue
+        week = weeks[r.item_id]
+        if sold is not None and r.day > today - timedelta(days=SALES_DAYS):
+            week.sold.append(sold)
+            week.pairs += r.pairs
+        if r.day > today - timedelta(days=FEED_DAYS):
+            week.sales_rows = True
+            week.busy_days += resolved >= RESOLVED_MIN
+            if r.day == today - timedelta(days=1):
+                week.yesterday = resolved
+
+
+def _load_base(conn: Connection, auction_house_id: int) -> dict[int, Week]:
+    t = schema.merge_base
+    return {
+        r.item_id: Week(
+            [int(m) for m in r.medians.split(",") if m],
+            [_sales_day(s) for s in r.sold.split(",") if s],
+            r.pairs,
+            r.sales_rows,
+            r.busy_days,
+            r.yesterday,
+        )
+        for r in conn.execute(select(t).where(t.c.auction_house_id == auction_house_id))
+    }
+
+
+def _sales_day(text: str) -> SalesDay:
+    price, _, units = text.partition("*")
+    return int(price), int(units)
+
+
+def _save_base(
+    conn: Connection, auction_house_id: int, weeks: Mapping[int, Week], commit: Callable[[], None]
+) -> None:
+    """Replace the house's `merge_base` rows, said to be whole only once all are written (`base_day`)."""
+    t, mp = schema.merge_base, schema.merge_progress
+    conn.execute(update(mp).where(mp.c.auction_house_id == auction_house_id).values(base_day=None))
+    conn.execute(t.delete().where(t.c.auction_house_id == auction_house_id))
+    commit()
+    rows = [
+        {
+            "auction_house_id": auction_house_id,
+            "item_id": item_id,
+            "medians": ",".join(map(str, w.medians)),
+            "sold": ",".join(f"{p}*{u}" for p, u in w.sold),
+            "pairs": w.pairs,
+            "sales_rows": w.sales_rows,
+            "busy_days": w.busy_days,
+            "yesterday": w.yesterday,
+        }
+        for item_id, w in sorted(weeks.items())
+        if w != NO_WEEK
+    ]
+    for chunk in _chunks(rows):
+        conn.execute(t.insert(), chunk)
+        commit()
+
+
+def _progress(conn: Connection, auction_house_id: int) -> Progress | None:
+    """How far the house's merges have got; None before its first."""
     t = schema.merge_progress
     row = conn.execute(
-        select(t.c.snapshot_id, t.c.merged_day).where(t.c.auction_house_id == auction_house_id)
+        select(t.c.snapshot_id, t.c.merged_day, t.c.base_day).where(t.c.auction_house_id == auction_house_id)
     ).first()
-    return None if row is None else (int(row.snapshot_id), row.merged_day)
+    return None if row is None else Progress(int(row.snapshot_id), row.merged_day, row.base_day)
 
 
-def _set_progress(conn: Connection, auction_house_id: int, snapshot_id: int, today: date) -> None:
+def _set_progress(
+    conn: Connection, auction_house_id: int, snapshot_id: int, today: date, base_day: date
+) -> None:
     db.upsert(
         conn,
         schema.merge_progress,
@@ -290,6 +452,7 @@ def _set_progress(conn: Connection, auction_house_id: int, snapshot_id: int, tod
                 "snapshot_id": snapshot_id,
                 "merged_day": today,
                 "merged_at": db.utcnow(),
+                "base_day": base_day,
             }
         ],
         ["auction_house_id"],
@@ -327,41 +490,6 @@ def _dirty_days(
     return dirty & window
 
 
-def _stats(days: list[tuple[date, int, int | None]]) -> Stats:
-    latest = sorted(days, reverse=True)[:SAMPLE_DAYS]
-    if not latest:
-        return None, None, None
-    available = [a for _, _, a in latest if a is not None]
-    return median([m for _, m, _ in latest]), median(available) if available else None, len(latest)
-
-
-def _sales(conn: Connection, auction_house_id: int, today: date) -> dict[int, Sales]:
-    """{item_id: (sale price, units sold a day, pairs of scans they sold in)} over the SALES_DAYS days up
-    to `today`, for items that sold at all. The sale price is, by units, the middle of the days' average
-    prices; None under MIN_SALES units."""
-    t = schema.price_sales_daily
-    rows = conn.execute(
-        select(t.c.item_id, t.c.units, t.c.copper, t.c.pairs)
-        .where(
-            t.c.auction_house_id == auction_house_id,
-            t.c.day > today - timedelta(days=SALES_DAYS),
-            t.c.day <= today,
-            t.c.units > 0,
-        )
-        .order_by(t.c.item_id, t.c.day)
-    )
-    days: dict[int, list[tuple[int, int]]] = defaultdict(list)  # (average price, units)
-    pairs: dict[int, int] = defaultdict(int)
-    for r in rows:
-        days[r.item_id].append((r.copper // r.units, r.units))
-        pairs[r.item_id] += r.pairs
-    out: dict[int, Sales] = {}
-    for item_id, sold in days.items():
-        units = sum(u for _, u in sold)
-        out[item_id] = (_middle(sold) if units >= MIN_SALES else None, units / SALES_DAYS, pairs[item_id])
-    return out
-
-
 def _hours(
     conn: Connection, auction_house_id: int, today: date, days: Set[date]
 ) -> dict[tuple[int, date], dict[int, prices.Hour]]:
@@ -380,74 +508,6 @@ def _hours(
         unpacked = prices.unpack_hours(r.hours)
         if unpacked:
             out[(r.item_id, r.day)] = unpacked
-    return out
-
-
-def _feed(conn: Connection, auction_house_id: int, today: date) -> dict[int, Feed]:
-    """{item_id: Feed} from the ended auctions and the day's sales of the last FEED_DAYS days."""
-    since = today - timedelta(days=FEED_DAYS)
-    events: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-    censored: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
-    stacks: dict[int, dict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
-    hours = schema.auction_ends_hours
-    for item_id, age_h, sold, unsold in conn.execute(
-        select(hours.c.item_id, hours.c.age_h, func.sum(hours.c.sold), func.sum(hours.c.unsold))
-        .where(hours.c.auction_house_id == auction_house_id, hours.c.day > since, hours.c.day <= today)
-        .group_by(hours.c.item_id, hours.c.age_h)
-    ):
-        if sold:
-            events[item_id][age_h] += int(sold)
-        if unsold:
-            censored[item_id][age_h] += int(unsold)
-    by_stack = schema.auction_ends_stacks
-    for item_id, stack, sold, expired in conn.execute(
-        select(by_stack.c.item_id, by_stack.c.stack, func.sum(by_stack.c.sold), func.sum(by_stack.c.expired))
-        .where(
-            by_stack.c.auction_house_id == auction_house_id, by_stack.c.day > since, by_stack.c.day <= today
-        )
-        .group_by(by_stack.c.item_id, by_stack.c.stack)
-    ):
-        stacks[item_id][stack][0] += int(sold)
-        stacks[item_id][stack][1] += int(expired)
-    state = schema.auction_state
-    body = conn.execute(
-        select(state.c.body).where(state.c.auction_house_id == auction_house_id)
-    ).scalar_one_or_none()
-    if body is not None:
-        for (item_id, age), n in snapshots.live_ages(snapshots.decode_state(body)).items():
-            censored[item_id][age] += n
-
-    sales = schema.price_sales_daily
-    resolved: dict[int, dict[date, int]] = defaultdict(dict)
-    through: dict[int, list[int]] = defaultdict(lambda: [0, 0])
-    for r in conn.execute(
-        select(sales).where(
-            sales.c.auction_house_id == auction_house_id, sales.c.day > since, sales.c.day <= today
-        )
-    ):
-        ended = r.auctions_sold + r.bid_sold + r.expired
-        counted = ended + r.posted + r.relisted + r.ambiguous
-        resolved[r.item_id][r.day] = ended if counted else r.units + r.cancelled
-        through[r.item_id][0] += r.auctions_sold + r.bid_sold
-        through[r.item_id][1] += r.expired
-
-    launch = prices.in_launch(conn, auction_house_id, today)
-    out: dict[int, Feed] = {}
-    for item_id in set(events) | set(censored) | set(resolved):
-        by_day = resolved.get(item_id, {})
-        recent = by_day.get(today, 0) + by_day.get(today - timedelta(days=1), 0)
-        days = sum(1 for n in by_day.values() if n >= RESOLVED_MIN)
-        gate = "normal" if days >= NORMAL_DAYS else "launch" if launch and recent >= RESOLVED_MIN else None
-        sold, expired = through.get(item_id, [0, 0])
-        per_stack = stacks.get(item_id, {})
-        out[item_id] = (
-            snapshots.km_median(events.get(item_id, {}), censored.get(item_id, {})),
-            snapshots.sell_through(sold, expired),
-            ",".join(f"{k}:{v[0]}/{v[1]}" for k, v in sorted(per_stack.items())) or None,
-            recent if by_day else None,
-            days if by_day else None,
-            gate,
-        )
     return out
 
 

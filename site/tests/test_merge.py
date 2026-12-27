@@ -24,14 +24,12 @@ def daily_medians(conn: Connection, ah: int, item_id: int) -> dict[date, int | N
     return {r.day: r.median for r in rows}
 
 
-def seven_day(conn: Connection, ah: int, item_id: int) -> tuple[int | None, int | None, int | None]:
+def seven_day(conn: Connection, ah: int, item_id: int) -> tuple[int | None, int | None]:
     pc = schema.price_current
     row = conn.execute(
-        select(pc.c.median_7d, pc.c.avail_7d, pc.c.scans_7d).where(
-            pc.c.auction_house_id == ah, pc.c.item_id == item_id
-        )
+        select(pc.c.median_7d, pc.c.scans_7d).where(pc.c.auction_house_id == ah, pc.c.item_id == item_id)
     ).one()
-    return row.median_7d, row.avail_7d, row.scans_7d
+    return row.median_7d, row.scans_7d
 
 
 def test_median() -> None:
@@ -69,7 +67,7 @@ def test_seven_day_columns_use_the_items_latest_seven_days_with_data(conn: Conne
     prices.record_snapshot(conn, ah, "auctionator", NOON, [Observation(1, 3_330_000, NOON)])
     assert merge.merge_auction_house(conn, ah, TODAY) is True
     # of 100, 105, 110, 120, 110, 130 and 3,330,000; availability of 4, 4, 4, 4, 8, 5, 1
-    assert seven_day(conn, ah, 1) == (110, 4, 7)
+    assert seven_day(conn, ah, 1) == (110, 7)
 
 
 def test_items_without_recent_days_get_no_seven_day_values(conn: Connection) -> None:
@@ -78,7 +76,7 @@ def test_items_without_recent_days_get_no_seven_day_values(conn: Connection) -> 
     prices.record_daily(conn, ah, {1: ItemPrice(50, {old: DayStats(50, 50, 2)})})
     prices.record_snapshot(conn, ah, "manual", NOON, [Observation(1, 50, NOON)])
     merge.merge_auction_house(conn, ah, TODAY)
-    assert seven_day(conn, ah, 1) == (None, None, None)
+    assert seven_day(conn, ah, 1) == (None, None)
 
 
 def test_merge_bumps_the_price_version_only_when_something_changed(conn: Connection) -> None:
@@ -103,7 +101,7 @@ def test_merge_covers_every_auction_house_of_the_version(conn: Connection) -> No
     merged = merge.merge(conn, FOREVER, today=TODAY)
     assert {ah: merged[ah] for ah in (a, b)} == {a: True, b: True}
     assert not any(changed for ah, changed in merged.items() if ah not in (a, b))  # the fixed realms' houses
-    assert seven_day(conn, tbc, 1) == (None, None, None)
+    assert seven_day(conn, tbc, 1) == (None, None)
 
 
 def test_merge_leaves_neutral_houses_out(conn: Connection) -> None:
@@ -162,7 +160,7 @@ def test_a_scans_market_price_makes_the_median_not_its_cheapest_listing(conn: Co
     prices.record_book(conn, ah, book_scan({1: [(64, 3), (167, 5000)]}, NOON))
     merge.merge_auction_house(conn, ah, TODAY)
     assert daily_medians(conn, ah, 1) == {TODAY: 167}
-    assert seven_day(conn, ah, 1) == (167, 5003, 1)
+    assert seven_day(conn, ah, 1) == (167, 1)
 
 
 def test_sales_of_the_last_week_make_the_sale_price_and_rate(conn: Connection) -> None:
@@ -274,12 +272,13 @@ def test_merging_only_what_moved_leaves_what_merging_everything_does(conn: Conne
     snapshot(T0, (100, 1, "VERY_LONG"), (120, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
     snapshot(T0 + HOUR, (120, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
     first = merged_alike(conn, ah, day)
-    assert first.days == merge.LOOKBACK_DAYS  # the house's first merge redoes the window
+    assert first.days == merge.LOOKBACK_DAYS and first.full  # the house's first merge redoes the window
     nothing = merge.merge_house(conn, ah, day)
     assert nothing.skipped and not nothing.changed  # nothing new: not merged
 
     snapshot(T0 + 2 * HOUR, (130, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
-    assert merged_alike(conn, ah, day).days == 1  # today alone
+    later = merged_alike(conn, ah, day)
+    assert (later.days, later.full) == (1, False)  # today alone, the earlier days from merge_base
 
     # an Auctionator upload writes days of its history: the window is redone
     three_ago, two_ago = day - timedelta(days=3), day - timedelta(days=2)
@@ -296,7 +295,10 @@ def test_merging_only_what_moved_leaves_what_merging_everything_does(conn: Conne
 
     # a new day: its snapshot's day is redone, and the 7-day columns follow
     snapshot(T0 + 24 * HOUR, (300, 1, "VERY_LONG"))
-    assert merged_alike(conn, ah, day + timedelta(days=1)).days == 1
+    rollover = merged_alike(conn, ah, day + timedelta(days=1))
+    assert (rollover.days, rollover.full) == (1, True)  # the day's first merge: merge_base built again
+    snapshot(T0 + 25 * HOUR, (310, 1, "VERY_LONG"), (300, 1, "VERY_LONG"))
+    assert not merged_alike(conn, ah, day + timedelta(days=1)).full
     # the day after with nothing new still merges once (the windows moved), redoing no day
     rolled = merged_alike(conn, ah, day + timedelta(days=2))
     assert (rolled.skipped, rolled.days) == (False, 0)
@@ -373,3 +375,23 @@ def test_a_house_that_deadlocks_is_left_for_next_time_and_the_others_go_on(
     with database.begin() as conn:  # only the house merged has moved on
         mp = schema.merge_progress
         assert {first, second} & set(conn.execute(select(mp.c.auction_house_id)).scalars()) == {second}
+
+
+def test_the_gate_from_merge_base_and_today_is_the_gate_from_every_day(conn: Connection) -> None:
+    ore, ingot = 2770, 2771
+    ah = prices.auction_house(conn, FOREVER, "Normal", "Horde")
+    keep = [auction(9999, ore, unit=5000, left="VERY_LONG"), auction(9998, ingot, unit=900, left="VERY_LONG")]
+    ids = iter(range(1, 10_000))
+    incremental = 0
+    for n in range(3):  # three days: 25 ore and 3 ingots posted at noon, all bought within the hour
+        noon = T0 + n * 24 * HOUR
+        today = datetime.fromtimestamp(noon, UTC).date()
+        posted = [auction(next(ids), ore, unit=100 + i, left="VERY_LONG") for i in range(25)]
+        posted += [auction(next(ids), ingot, unit=400 + i, left="VERY_LONG") for i in range(3)]
+        for t, auctions in ((noon - HOUR, keep), (noon, keep + posted), (noon + HOUR, keep)):
+            feed.record_auction_snapshot(conn, ah, snap(t, *auctions), FEED_VERSION)
+            incremental += not merged_alike(conn, ah, today).full
+    assert incremental >= 4  # most hours were merged from merge_base and the day's rows
+    pc = schema.price_current
+    gates = dict(conn.execute(select(pc.c.item_id, pc.c.gate).where(pc.c.auction_house_id == ah)).all())
+    assert gates == {ore: "normal", ingot: None}

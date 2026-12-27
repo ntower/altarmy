@@ -798,7 +798,9 @@ def test_0037_replaces_the_ends_with_two_empty_tables(database: db.Database) -> 
                 units=15,
             )
         )
-        db.upgrade(conn)
+        command.upgrade(db.alembic_config(conn), "0037")
         assert "auction_ends_daily" not in inspect(conn).get_table_names()
-        for table in (schema.auction_ends_hours, schema.auction_ends_stacks):
-            assert conn.execute(select(func.count()).select_from(table)).scalar_one() == 0
+        for name in ("auction_ends_hours", "auction_ends_stacks"):
+            assert conn.execute(select(func.count()).select_from(sa.table(name))).scalar_one() == 0
+        db.upgrade(conn)  # 0040 drops them: nothing read them
+        assert not {"auction_ends_hours", "auction_ends_stacks"} & set(inspect(conn).get_table_names())

@@ -169,6 +169,7 @@ def _merge(database: db.Database, run: jobs.Run) -> dict[str, dict[int, int]]:
         elif not m.skipped:
             run.log(
                 f"Merged house {m.auction_house_id} ({m.days} days recomputed"
+                + (", the week from every day" if m.full else "")
                 + (", changed" if m.changed else "")
                 + f"): {jobs.Stopwatch(seconds=dict(m.seconds)).summary()}"
             )

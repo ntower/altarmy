@@ -1464,7 +1464,7 @@ def scanned_robe(conn: Connection, price: int, median_7d: int) -> int:
     merge would fill it) is `median_7d`. Returns the auction house."""
     ah = scanned(conn, {3: [(price, 1)]})
     pc = schema.price_current
-    conn.execute(pc.update().where(pc.c.item_id == 3).values(median_7d=median_7d, avail_7d=2, scans_7d=4))
+    conn.execute(pc.update().where(pc.c.item_id == 3).values(median_7d=median_7d, scans_7d=4))
     return ah
 
 

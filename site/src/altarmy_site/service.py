@@ -1009,7 +1009,6 @@ def craft_sale(
         return CraftSale(each, per_day, group, no_vendor_floor=no_floor)
     per_unit = each / max(1, r.recipe.output_count)
     a_day = prices.demand(listing, days=1) or 0.0
-    stack = prices.best_stack(listing)
     units = r.recipe.output_count * crafts
     post = min(units, int(a_day * POST_SHARE))
     launch = listing.gate == "launch"
@@ -1017,7 +1016,7 @@ def craft_sale(
         post = min(post, int((listing.resolved_2d or 0) * POST_SHARE))
     post //= 1 + copied
     ahead = prices.ahead(listing, sell_price)
-    post_stack = None if stack is None or item is None else min(stack, item.stack_size)
+    post_stack = None  # the stack size to post in: unknown since the stacks sold went (revision 0040)
     deposit = None
     if item is not None and post:
         deposit = version.ah_deposit(item.sell_price, post, post_stack or 1, POST_HOURS) or None

@@ -546,6 +546,33 @@ merge_progress = Table(
     Column("snapshot_id", Integer, nullable=False),  # no key: snapshots are pruned
     Column("merged_day", Date, nullable=False),
     Column("merged_at", DateTime(timezone=True), nullable=False),
+    # revision 0040: the day the house's `merge_base` rows were built for; NULL while none are whole
+    Column("base_day", Date),
+)
+
+# Revision 0040. What an item's days before `merge_progress.base_day` add to its 7-day columns, built by the
+# day's first merge of the house, so the merges after it that day read only the day's own rows
+# (`merge.Week`): its latest daily medians in the lookback, newest first (`m,m,...`); per day of the sales
+# window, the average price and units sold (`price*units,...`) and the pairs of scans they sold in; and of
+# the feed's window, whether it had any sales row, the days with RESOLVED_MIN auctions ended, and how many
+# ended the day before.
+merge_base = Table(
+    "merge_base",
+    metadata,
+    Column(
+        "auction_house_id",
+        Integer,
+        ForeignKey("auction_houses.id", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
+    Column("item_id", Integer, primary_key=True, autoincrement=False),
+    Column("medians", Text, nullable=False),
+    Column("sold", Text, nullable=False),
+    Column("pairs", Integer, nullable=False),
+    Column("sales_rows", Boolean, nullable=False),
+    Column("busy_days", Integer, nullable=False),
+    Column("yesterday", Integer, nullable=False),
 )
 
 # Prices a snapshot added: only items whose price or last-seen day moved. Pruned after KEEP_DAYS once
@@ -585,7 +612,6 @@ price_current = Table(
     Column("seen_at", DateTime(timezone=True), nullable=False),
     Column("snapshot_id", Integer, ForeignKey("price_snapshots.id"), nullable=False, index=True),
     Column("median_7d", BigInteger),  # filled by the Phase 6 merge job
-    Column("avail_7d", Integer),
     Column("scans_7d", Integer),
     Column("sell_cap", BigInteger),  # unused since revision 0014; dropped by the next revision
     Column("quantity", Integer),  # units listed at the newest sighting; NULL: unknown
@@ -601,16 +627,11 @@ price_current = Table(
     Column("ewma_24h", BigInteger),
     Column("ewma_72h", BigInteger),
     Column("ewma_at", DateTime(timezone=True)),
-    # From the hourly snapshots (the merge): the hours by which half the auctions sell (`ttl_hours`), the
-    # share that sold rather than ran out (`sell_through`), per stack size `stack:sold/expired,...`
-    # (`stacks`), and the auctions that ended (sold, won or ran out) over the last two days and the days
-    # of the last week with RESOLVED_MIN of them: what opens the item's auction figures (`gate`: normal,
-    # launch; NULL: not yet)
-    Column("ttl_hours", Float),
-    Column("sell_through", Float),
-    Column("stacks", Text),
+    # From the hourly snapshots (the merge): the auctions that ended (sold, won or ran out) over the last two
+    # days, and what that and the days of the last week with RESOLVED_MIN of them open (`gate`: normal,
+    # launch; NULL: not yet). Revision 0040 dropped what nothing read: time to sell, sell-through, the
+    # stacks sold and the median units listed.
     Column("resolved_2d", Integer),
-    Column("resolved_days", Integer),
     Column("gate", String(8)),
 )
 
@@ -707,46 +728,6 @@ writ_houses = Table(
     Column("auctions", Integer, nullable=False),  # in the whole snapshot, to tell one cut short
     Column("body", LargeBinary, nullable=False),  # `item:ladder` lines, gzipped (`writfeed.encode`)
     PrimaryKeyConstraint("game_version", "api_region", "house_id"),
-)
-
-# The auctions that ended between hourly snapshots with a known age, per house, UTC day and item, counted two
-# ways (`snapshots.end_counts`; revision 0037 split them from one table by stack and hours up, which made
-# a row of nearly every auction): what time to sell and sell-through by stack are worked out from. Kept
-# `prices.ENDS_DAYS`. By whole hours up: sold (bought out or won by a bid) and unsold (ran out, pulled or
-# relisted; an ambiguous end counts neither way).
-auction_ends_hours = Table(
-    "auction_ends_hours",
-    metadata,
-    Column(
-        "auction_house_id",
-        Integer,
-        ForeignKey("auction_houses.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("day", Date, nullable=False),
-    Column("item_id", Integer, nullable=False),
-    Column("age_h", Integer, nullable=False),
-    Column("sold", Integer, nullable=False),
-    Column("unsold", Integer, nullable=False),
-    PrimaryKeyConstraint("auction_house_id", "day", "item_id", "age_h"),
-)
-
-# ... and by stack size: sold and expired (ran out)
-auction_ends_stacks = Table(
-    "auction_ends_stacks",
-    metadata,
-    Column(
-        "auction_house_id",
-        Integer,
-        ForeignKey("auction_houses.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("day", Date, nullable=False),
-    Column("item_id", Integer, nullable=False),
-    Column("stack", Integer, nullable=False),
-    Column("sold", Integer, nullable=False),
-    Column("expired", Integer, nullable=False),
-    PrimaryKeyConstraint("auction_house_id", "day", "item_id", "stack"),
 )
 
 # What sold, inferred from the units gone off the cheap end between two Alt Army scans

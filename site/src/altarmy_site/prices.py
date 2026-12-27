@@ -47,7 +47,6 @@ SALES_GAP = timedelta(minutes=30)  # scans further apart than this say nothing o
 FEED_GAP = timedelta(minutes=75)
 FEED_LIVE = timedelta(hours=3)  # a house with a snapshot this recent has a live feed: it counts the sales
 HOURLY_DAYS = 14  # price_hourly keeps this many days
-ENDS_DAYS = 8  # auction_ends_hours and auction_ends_stacks keep this many: the merge reads 7 (FEED_DAYS)
 LAUNCH_DAYS = 14  # a house's first days after its first scan or snapshot: prices settle (`in_launch`)
 # the half-lives of the time-weighted market price (`ewma`): a day's, and three days' for the trend
 EWMA_SHORT = timedelta(hours=24)
@@ -1083,9 +1082,8 @@ def prune(conn: Connection, now: datetime | None = None, keep_days: int = KEEP_D
     Alt Army scans' full scans, snapshots older than `keep_days` and their observations (a snapshot
     `price_current` still points at stays, and so does one whose full scan the archive lacks), and daily
     rows older than DAILY_KEEP_DAYS; and the feed snapshots' auctions once their own, earlier track has them
-    (`archive.AUCTIONS`). And, archived or not, the hourly rows older than HOURLY_DAYS and the ended auctions
-    older than ENDS_DAYS (the merge has rolled them up; the archived full scans hold them) and copy counts
-    older than COPY_DAYS."""
+    (`archive.AUCTIONS`). And, archived or not, the hourly rows older than HOURLY_DAYS and copy counts older
+    than COPY_DAYS."""
     now = db.utc(now or db.utcnow())
     snap, obs, pc = schema.price_snapshots, schema.price_observations, schema.price_current
     bodies = schema.snapshot_bodies
@@ -1121,8 +1119,6 @@ def prune(conn: Connection, now: datetime | None = None, keep_days: int = KEEP_D
             conn.execute(delete(t).where(t.c.day <= last_day))
     hourly = schema.price_hourly
     conn.execute(delete(hourly).where(hourly.c.day < now.date() - timedelta(days=HOURLY_DAYS)))
-    for t in (schema.auction_ends_hours, schema.auction_ends_stacks):
-        conn.execute(delete(t).where(t.c.day < now.date() - timedelta(days=ENDS_DAYS)))
     cc = schema.copy_counts
     conn.execute(delete(cc).where(cc.c.hour < now - timedelta(days=COPY_DAYS)))
 
@@ -1262,7 +1258,6 @@ class Listing:
         None  # what is asked: the price 15% into the units listed (`book.market_price`)
     )
     sold_pairs_7d: int | None = None  # the pairs of scans its sales were seen in lately
-    stacks: str | None = None  # per stack size `stack:sold/expired,...` (the merge, from the snapshots)
     gate: str | None = None  # what lets its AH sale count (`merge`): normal, launch; None: not yet
     resolved_2d: int | None = None  # auctions that ended over today and yesterday (`merge`)
 
@@ -1273,21 +1268,6 @@ def demand(listing: Listing, days: float = SALES_DAYS) -> float | None:
     if listing.source not in SCANNED:
         return None
     return (listing.sale_rate or 0.0) * days
-
-
-def best_stack(listing: Listing) -> int | None:
-    """The stack size that sold best: the most sold of those that sold more than ran out, else the one that
-    sold most; None before any sold (`Listing.stacks`)."""
-    sold: list[tuple[float, int, int]] = []  # (sell-through, sold, stack)
-    for part in (listing.stacks or "").split(","):
-        stack, _, counts = part.partition(":")
-        bought, _, expired = counts.partition("/")
-        if stack.isdigit() and bought.isdigit() and expired.isdigit() and int(bought):
-            n, e = int(bought), int(expired)
-            sold.append((n / (n + e), n, int(stack)))
-    if not sold:
-        return None
-    return max(sold, key=lambda s: (s[0] >= 0.5, s[1], s[0]))[2]
 
 
 def ahead(listing: Listing, price: int | None) -> int:
@@ -1315,7 +1295,7 @@ def load_listings(conn: Connection, auction_house_id: int | None) -> dict[int, L
     rows = conn.execute(
         select(pc.c.item_id, pc.c.price, pc.c.quantity, pc.c.ladder, pc.c.sale_rate, snap.c.source)
         .add_columns(pc.c.listed, pc.c.seen_at, pc.c.median_7d, pc.c.scans_7d, pc.c.sale_price)
-        .add_columns(pc.c.market_price, pc.c.sold_pairs_7d, pc.c.stacks, pc.c.gate, pc.c.resolved_2d)
+        .add_columns(pc.c.market_price, pc.c.sold_pairs_7d, pc.c.gate, pc.c.resolved_2d)
         .join(snap, snap.c.id == pc.c.snapshot_id)
         .where(pc.c.auction_house_id == auction_house_id)
     )
@@ -1333,7 +1313,6 @@ def load_listings(conn: Connection, auction_house_id: int | None) -> dict[int, L
             r.sale_price,
             r.market_price,
             r.sold_pairs_7d,
-            r.stacks,
             r.gate,
             r.resolved_2d,
         )

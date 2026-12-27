@@ -364,68 +364,6 @@ def flows(d: Diff) -> dict[tuple[int, int, str], Tally]:
     return out
 
 
-UNSOLD: tuple[Outcome, ...] = ("expired", "pulled", "relisted")  # left unsold: censored for time to sell
-
-
-@dataclass(frozen=True)
-class EndCounts:
-    """The auctions that ended with a known age, counted two ways: `hours` per (item, whole hours up) as
-    (sold, unsold), what time to sell is worked out from (`km_median`); `stacks` per (item, stack size) as
-    (sold, expired), sell-through by stack. An ambiguous end counts neither way."""
-
-    hours: dict[tuple[int, int], tuple[int, int]]
-    stacks: dict[tuple[int, int], tuple[int, int]]
-
-
-def end_counts(d: Diff) -> EndCounts:
-    """What ended between the two snapshots, as `EndCounts`."""
-    hours: dict[tuple[int, int], tuple[int, int]] = {}
-    stacks: dict[tuple[int, int], tuple[int, int]] = {}
-    for e in d.ended:
-        if e.age_h is None:
-            continue
-        a = e.live.auction
-        sold = e.outcome in SOLD
-        if sold or e.outcome in UNSOLD:
-            s, u = hours.get((a.item_id, e.age_h), (0, 0))
-            hours[(a.item_id, e.age_h)] = (s + sold, u + (not sold))
-        if sold or e.outcome == "expired":
-            s, x = stacks.get((a.item_id, a.quantity), (0, 0))
-            stacks[(a.item_id, a.quantity)] = (s + sold, x + (not sold))
-    return EndCounts(hours, stacks)
-
-
-def sell_through(sold: int, expired: int) -> float | None:
-    """The share of auctions that ran their course and sold rather than ran out; None with neither."""
-    return sold / (sold + expired) if sold + expired else None
-
-
-def km_median(events: Mapping[int, int], censored: Mapping[int, int]) -> float | None:
-    """The hours by which half the auctions sell (Kaplan-Meier): `events` counts sales by whole hours up,
-    `censored` the auctions that left unsold (ran out, pulled, relisted) or are still up, by their hours.
-    A censored auction counts as still at risk in its own hour. None when fewer than half ever sell."""
-    hours = sorted(set(events) | set(censored))
-    at_risk = sum(events.values()) + sum(censored.values())
-    survive = 1.0
-    for h in hours:
-        d = events.get(h, 0)
-        if at_risk > 0 and d:
-            survive *= 1 - d / at_risk
-            if survive <= 0.5:
-                return float(h)
-        at_risk -= d + censored.get(h, 0)
-    return None
-
-
-def live_ages(state: HouseState) -> Counter[tuple[int, int]]:
-    """Per (item, whole hours up) the auctions still live with a known age: censored for time to sell."""
-    out: Counter[tuple[int, int]] = Counter()
-    for v in state.live.values():
-        if v.first_seen is not None:
-            out[(v.auction.item_id, max(1, math.ceil((state.t - v.first_seen) / 3600)))] += 1
-    return out
-
-
 # --- storing the live state -------------------------------------------------------------------------------
 def encode_state(state: HouseState) -> bytes:
     """The live auctions, gzipped: one line per auction, the state's time first."""

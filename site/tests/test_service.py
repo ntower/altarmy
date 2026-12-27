@@ -1563,9 +1563,9 @@ def robe_market(vendor: int, ah: int | None = 2000, ah_open: frozenset[int] | No
     return engine.Market(items, [ROBE_RECIPE], {LINEN: 20, THREAD: 100}, sell_prices=sell, ah_open=ah_open)
 
 
-def robe_listing(listed: int, rate: float, stacks: str | None = "1:9/1") -> prices.Listing:
+def robe_listing(listed: int, rate: float) -> prices.Listing:
     ladder = (book.Level(2000, listed, listed),) if listed else ()
-    return prices.Listing(2000, listed, ladder, rate, prices.BLIZZARD, bool(listed), stacks=stacks)
+    return prices.Listing(2000, listed, ladder, rate, prices.BLIZZARD, bool(listed))
 
 
 def sale(market: engine.Market, listing: prices.Listing, crafts: int = 10) -> service.CraftSale:
@@ -1578,7 +1578,7 @@ def test_a_craft_posts_a_third_of_a_days_sales() -> None:
     got = sale(robe_market(500), robe_listing(listed=5, rate=9.0))
     each = engine.ah_net(2000) - 300
     deposit = 500 * 3 * 0.05 * 12  # what a vendor pays, 5% a 2 hours, for a day's auction of 3
-    assert (got.group, got.post_price, got.post_units, got.post_stack) == ("paying", 2000, 3, 1)
+    assert (got.group, got.post_price, got.post_units, got.post_stack) == ("paying", 2000, 3, None)
     assert got.each == each
     assert got.deposit_est == deposit
     assert got.per_day == 3 * each - deposit
@@ -1587,7 +1587,7 @@ def test_a_craft_posts_a_third_of_a_days_sales() -> None:
 def test_a_crafts_deposit_is_at_least_a_silver_an_auction() -> None:
     # no vendor buys it: each of the 3 auctions still costs Forever's 1s minimum
     got = sale(robe_market(0), robe_listing(listed=5, rate=9.0))
-    assert (got.post_units, got.post_stack, got.deposit_est) == (3, 1, 300)
+    assert (got.post_units, got.post_stack, got.deposit_est) == (3, None, 300)
 
 
 def test_a_craft_with_more_listed_under_it_than_sell_a_day_is_full() -> None:
@@ -1606,12 +1606,6 @@ def test_crafts_that_sell_to_a_vendor_are_grouped_by_what_they_make() -> None:
     unproven = sale(robe_market(100, ah_open=frozenset()), robe_listing(listed=5, rate=9.0))
     assert unproven.group == "waiting"
     assert sale(robe_market(0), robe_listing(listed=5, rate=9.0)).no_vendor_floor
-
-
-def test_the_best_stack_is_the_one_that_sold_best() -> None:
-    listing = robe_listing(listed=1, rate=1.0, stacks="1:2/8,5:6/2,20:9/30")
-    assert prices.best_stack(listing) == 5  # 20s sold more, but mostly ran out
-    assert prices.best_stack(robe_listing(listed=1, rate=1.0, stacks=None)) is None
 
 
 # --- Process trade goods ----------------------------------------------------------------------------------

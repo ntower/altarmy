@@ -146,7 +146,7 @@ def test_a_snapshot_cut_short_is_held_back(conn: Connection) -> None:
     assert later.ended == 0 and not later.follows  # two hours after the last good one
 
 
-def test_hours_and_ends_are_recorded(conn: Connection) -> None:
+def test_hours_are_recorded(conn: Connection) -> None:
     ah = house(conn)
     record(conn, ah, snap(T0, auction(9, ORE, unit=300, left="VERY_LONG")))
     record(
@@ -162,11 +162,6 @@ def test_hours_and_ends_are_recorded(conn: Connection) -> None:
     unpacked = prices.unpack_hours(hours)
     assert unpacked[at(T0).hour] == prices.Hour(300, 300, 1, 1)
     assert unpacked[at(T0 + HOUR).hour] == prices.Hour(100, 100, 6, 2)
-    h, k = schema.auction_ends_hours, schema.auction_ends_stacks
-    by_hours = conn.execute(select(h.c.item_id, h.c.age_h, h.c.sold, h.c.unsold)).all()
-    assert [tuple(r) for r in by_hours] == [(ORE, 1, 1, 0)]
-    by_stack = conn.execute(select(k.c.item_id, k.c.stack, k.c.sold, k.c.expired)).all()
-    assert [tuple(r) for r in by_stack] == [(ORE, 5, 1, 0)]
 
 
 def test_an_hours_price_is_appended_never_read_back(conn: Connection) -> None:
@@ -263,19 +258,6 @@ def test_prune_keeps_two_weeks_of_hours(conn: Connection) -> None:
     assert conn.execute(select(schema.price_hourly.c.item_id)).all() == []
 
 
-def test_prune_keeps_the_ends_the_merge_reads(conn: Connection) -> None:
-    assert prices.ENDS_DAYS > merge.FEED_DAYS
-    ah = house(conn)
-    record(conn, ah, snap(T0, auction(9, ORE, unit=300, left="VERY_LONG")))
-    record(conn, ah, snap(T0 + HOUR, auction(1, ORE, unit=100), auction(9, ORE, unit=300, left="VERY_LONG")))
-    record(conn, ah, snap(T0 + 2 * HOUR, auction(9, ORE, unit=300, left="VERY_LONG")))
-    ends = (schema.auction_ends_hours, schema.auction_ends_stacks)
-    prices.prune(conn, at(T0) + timedelta(days=prices.ENDS_DAYS))
-    assert all(conn.execute(select(t.c.item_id)).all() != [] for t in ends)
-    prices.prune(conn, at(T0) + timedelta(days=prices.ENDS_DAYS + 1))
-    assert all(conn.execute(select(t.c.item_id)).all() == [] for t in ends)
-
-
 # --- the merge over the snapshots ---------------------------------------------------------------------
 def pc_row(conn: Connection, ah: int, item: int) -> Any:
     pc = schema.price_current
@@ -301,15 +283,12 @@ def test_the_time_weighted_price_decays_by_half_lives(conn: Connection) -> None:
     assert prices.ewma(None, None, 70, at(T0), prices.EWMA_SHORT) == 70
 
 
-def test_the_merge_reads_time_to_sell_and_sell_through(conn: Connection) -> None:
+def test_the_merge_opens_the_launch_gate(conn: Connection) -> None:
     ah = house(conn)
     sells_twenty(conn, ah, T0)
     merge.merge(conn, FOREVER_KEY, today=at(T0 + HOUR).date())
     row = pc_row(conn, ah, ORE)
-    assert row.ttl_hours == 1.0  # all 20 sold in their first hour; the dear one is still up
-    assert row.sell_through == 1.0
-    assert row.stacks == "1:20/0"
-    assert (row.resolved_2d, row.resolved_days, row.gate) == (20, 1, "launch")
+    assert (row.resolved_2d, row.gate) == (20, "launch")
 
 
 def test_two_days_of_sales_open_the_normal_gate(conn: Connection) -> None:

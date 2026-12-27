@@ -145,8 +145,7 @@ def resells(
         if not market.sells_on_ah(o.item_id):
             continue
         listing = listings.get(o.item_id)
-        stack = min(prices.best_stack(listing) or 1, item.stack_size) if listing is not None else 1
-        margin = engine.ah_net(price, market.ah_cut) - cost - deposit(version, item.sell_price, stack)
+        margin = engine.ah_net(price, market.ah_cut) - cost - deposit(version, item.sell_price, 1)
         if margin <= 0:
             continue
         a_day = prices.demand(listing, days=1) if listing is not None else None
