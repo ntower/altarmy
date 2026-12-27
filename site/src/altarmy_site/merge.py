@@ -202,6 +202,7 @@ def merge_house(
             .add_columns(pc.c.ttl_hours, pc.c.sell_through, pc.c.stacks, pc.c.resolved_2d, pc.c.resolved_days)
             .add_columns(pc.c.gate)
             .where(pc.c.auction_house_id == auction_house_id)
+            .order_by(pc.c.item_id)  # the order every merge writes them in
         ):
             now = (
                 *_stats(per_item.get(r.item_id, [])),
@@ -231,8 +232,7 @@ def merge_house(
             .where(pc.c.auction_house_id == auction_house_id, pc.c.item_id == bindparam("b_item"))
             .values({column: bindparam(f"b_{column}") for column in _CURRENT[1:]})
         )
-        ordered = sorted(updates, key=lambda u: int(u["item"]))
-        for chunk in _chunks([{f"b_{k}": v for k, v in u.items()} for u in ordered]):
+        for chunk in _chunks([{f"b_{k}": v for k, v in u.items()} for u in updates]):
             conn.execute(current, chunk)
             commit()
 
