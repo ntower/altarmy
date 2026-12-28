@@ -51,15 +51,16 @@ def test_a_house_serves_its_commodities_apart() -> None:
     assert [(a.id, a.item_id, a.unit_price) for a in s.auctions] == [(1, 2592, 300), (9, 2589, 40)]
 
 
-def test_an_auction_in_both_bodies_is_a_value_error() -> None:
-    with pytest.raises(ValueError, match="listed twice"):
-        snapshots.parse_blizzard(
-            body(auction(1, 2592, unit=300)),
-            t=T0,
-            realm="R",
-            faction="Alliance",
-            commodities=body(auction(1, 2589, unit=40)),
-        )
+def test_an_auction_served_twice_keeps_its_first_copy() -> None:
+    s = snapshots.parse_blizzard(
+        body(auction(1, 2592, unit=300), auction(2, 2592, unit=310), auction(2, 2592, unit=310)),
+        t=T0,
+        realm="R",
+        faction="Alliance",
+        commodities=body(auction(1, 2589, unit=40)),
+    )
+    assert [(a.id, a.item_id, a.unit_price) for a in s.auctions] == [(1, 2592, 300), (2, 2592, 310)]
+    assert s.duplicates == 2
 
 
 def test_a_malformed_commodities_body_is_a_value_error() -> None:
@@ -85,7 +86,6 @@ def test_an_empty_house_has_no_auctions() -> None:
         b'{"auctions": [{"id": 1, "item": {"id": 2}, "quantity": 1, "buyout": -5, "time_left": "LONG"}]}',
         b'{"auctions": [{"id": 1, "item": {"id": 2}, "quantity": 1, "buyout": 1.5, "time_left": "LONG"}]}',
         b'{"auctions": [{"id": true, "item": {"id": 2}, "quantity": 1, "time_left": "LONG"}]}',
-        body(auction(1, 2, unit=5), auction(1, 2, unit=6)),
         b"[" * 100_000,
     ],
     ids=lambda raw: raw[:24].decode("latin-1"),

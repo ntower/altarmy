@@ -60,6 +60,7 @@ class Snapshot:
     faction: str  # Alliance | Horde
     auctions: tuple[Auction, ...]
     build: str | None = None  # the game build the snapshot was taken under, when known
+    duplicates: int = 0  # auctions served more than once, only the first copy kept
 
 
 @dataclass(frozen=True)
@@ -122,8 +123,9 @@ def parse_blizzard(
 ) -> Snapshot:
     """A snapshot from the body of Blizzard's auctions endpoint, plus, where the house serves them apart
     (Forever: `auctions/<id>/commodities`), its commodities' body. Auctions carry a stack `buyout`
-    (Classic) or a `unit_price` (commodities); either is kept per unit. An auction listed twice, within a
-    body or across the two, is a ValueError, as is anything malformed."""
+    (Classic) or a `unit_price` (commodities); either is kept per unit. Blizzard now and then serves an
+    auction twice, within a body or across the two (a few times a week across Forever's houses): only its
+    first copy is kept, and `duplicates` counts the others. Anything malformed is a ValueError."""
     entries = _entries(body)
     if commodities is not None:
         entries = entries + _entries(commodities)
@@ -131,13 +133,15 @@ def parse_blizzard(
         raise ValueError(f"more than {MAX_AUCTIONS} auctions in a snapshot")
     seen: set[int] = set()
     auctions = []
+    duplicates = 0
     for entry in entries:
         a = _auction(entry)
         if a.id in seen:
-            raise ValueError(f"auction {a.id} is listed twice")
+            duplicates += 1
+            continue
         seen.add(a.id)
         auctions.append(a)
-    return Snapshot(t, realm, faction, tuple(auctions), build)
+    return Snapshot(t, realm, faction, tuple(auctions), build, duplicates)
 
 
 def _entries(body: bytes) -> list[object]:
