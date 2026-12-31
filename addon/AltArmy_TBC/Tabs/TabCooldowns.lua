@@ -2002,11 +2002,10 @@ local function SetSendMailRecipient(name)
     return false
 end
 
-local function FormatMailRecipient(name, realm)
+--- Stockpile mail only goes to the sender's own realm (RunSendStockpile checks), so the bare name: the
+--- stored realm need not be a server name the mail accepts (Forever's "US PvE" and coalesced names).
+local function FormatMailRecipient(name)
     if not name or name == "" then return "" end
-    if realm and realm ~= "" then
-        return name .. "-" .. realm
-    end
     return name
 end
 
@@ -2478,7 +2477,8 @@ RunSendStockpile = function(ctx)
     end
 
     local currentChar = DS.GetCurrentCharacter and DS:GetCurrentCharacter() or nil
-    local targetChar = DS.GetCharacter and DS:GetCharacter(ctx.targetName, ctx.targetRealm) or nil
+    -- A linked account's character (ctx.targetLinkId) is found in its link's data, never ours.
+    local targetChar = DS:GetCharacterFor(ctx.targetName, ctx.targetRealm, ctx.targetLinkId)
     if not currentChar or not targetChar then
         return false
     end
@@ -2527,7 +2527,7 @@ RunSendStockpile = function(ctx)
         clearSendMail()
     end
 
-    local recipient = FormatMailRecipient(ctx.targetName, ctx.targetRealm)
+    local recipient = FormatMailRecipient(ctx.targetName)
     if not SetSendMailRecipient(recipient) then
         return false
     end
@@ -2634,6 +2634,7 @@ sendAllSeq.SnapshotVisibleRows = function()
                 charKeyName = rd.charKeyName,
                 name = rd.name,
                 realm = rd.realm,
+                linkId = rd.linkId,
                 spellId = rd.spellId,
             }
         end
@@ -2674,7 +2675,7 @@ sendAllSeq.Advance = function()
         local rd = rows[sendAllSeq.index]
         sendAllSeq.index = sendAllSeq.index + 1
         if rd then
-            local targetChar = DS.GetCharacter and DS:GetCharacterFor(rd.charKeyName, rd.realm, rd.linkId) or nil
+            local targetChar = DS:GetCharacterFor(rd.charKeyName, rd.realm, rd.linkId)
             local decision
 
             if sendAllSeq.usePreallocated then
@@ -2751,6 +2752,7 @@ sendAllSeq.Advance = function()
                     targetName = rd.charKeyName,
                     targetDisplayName = rd.name,
                     targetRealm = rd.realm,
+                    targetLinkId = rd.linkId,
                     targetClassFile = tgtClass,
                     sourceDisplayName = (DS.GetCharacterName and DS:GetCharacterName(currentChar))
                         or curName,
@@ -3380,6 +3382,7 @@ sendBar.StartSending = function()
                 charKeyName = rd.charKeyName,
                 name = rd.name,
                 realm = rd.realm,
+                linkId = rd.linkId,
                 spellId = rd.spellId,
                 requestedCrafts = alloc.willHave,
             }
