@@ -2,11 +2,11 @@
   "forever": {
     "build": "1.60.1.71619",
     "emulator": "vmangos",
-    "release": "db-sqlite-db6836f"
+    "release": "db-sqlite-dde6cb9"
   },
   "tbc": {
     "build": "2.5.6.71321",
     "emulator": "cmangos",
-    "release": "2026-12-30"
+    "release": "2026-12-31"
   }
 }
